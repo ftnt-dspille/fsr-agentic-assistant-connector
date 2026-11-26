@@ -132,7 +132,8 @@
       "description": "CAD sync service account. Owner: Daniel Osei (dosei)",
       "userAccountControl": "512 (enabled)",
       "badPwdCount": 0,
-      "lastLogon": "today"
+      "lastLogon": "today",
+      "managedBy": "CN=Daniel Osei (dosei)"
      }
     ]
    }
@@ -153,7 +154,8 @@
       "description": "CAD sync service account. Owner: Daniel Osei (dosei)",
       "userAccountControl": "512 (enabled)",
       "badPwdCount": 0,
-      "lastLogon": "today"
+      "lastLogon": "today",
+      "managedBy": "CN=Daniel Osei (dosei)"
      }
     ]
    }
@@ -174,7 +176,8 @@
       "description": "CAD sync service account. Owner: Daniel Osei (dosei)",
       "userAccountControl": "512 (enabled)",
       "badPwdCount": 0,
-      "lastLogon": "today"
+      "lastLogon": "today",
+      "managedBy": "CN=Daniel Osei (dosei)"
      }
     ]
    }
@@ -195,7 +198,8 @@
       "description": "CAD sync service account. Owner: Daniel Osei (dosei)",
       "userAccountControl": "512 (enabled)",
       "badPwdCount": 0,
-      "lastLogon": "today"
+      "lastLogon": "today",
+      "managedBy": "CN=Daniel Osei (dosei)"
      }
     ]
    }
