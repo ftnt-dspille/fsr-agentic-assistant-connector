@@ -167,14 +167,13 @@ def _planted_rows():
 def test_planted_rows_are_live_only_well_formed_and_token_free():
     import json
     from scripts import chat_sweep, planter
-    scenario = planter.load_scenario("snow_incident_needle")
-    labels = {i["label"]: i["role"] for i in scenario["items"]}
     files = _planted_rows()
-    assert len(files) >= 3
+    assert len(files) >= 5
     for p in files:
         spec = json.loads(p.read_text())
         assert spec["name"] == p.stem and spec["why"] and spec["steps"]
-        assert spec["planted"]["scenario"] == "snow_incident_needle"
+        scenario = planter.load_scenario(spec["planted"]["scenario"])  # a row names a real scenario
+        labels = {i["label"]: i["role"] for i in scenario["items"]}
         assert not spec.get("mount")
         chat_sweep.build_graders(spec["expect"], where=p.name)  # every expectation is registered
         want = spec["expect"].get("planted_token", {}).get("labels", [])  # a row may grade a host + incident instead

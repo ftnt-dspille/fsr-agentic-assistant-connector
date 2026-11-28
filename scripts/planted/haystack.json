@@ -1,0 +1,5 @@
+{
+ "name": "haystack",
+ "why": ["Every source the release gate plants in one run; a source with no config or no generator command is skipped and recorded."],
+ "scenarios": ["snow_incident_needle", "siem_incident_needle", "edr_event_needle"]
+}

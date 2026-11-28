@@ -596,8 +596,8 @@ plant: ## Plant/find/clean up needles in an external source (ServiceNow) for liv
 	@$(with_env); $(PY) "$(REPO)/scripts/planter.py" $(or $(VERB),health) \
 	  $(if $(SCENARIO),--scenario "$(SCENARIO)",) $(if $(CONFIG),--config "$(CONFIG)",) $(if $(TOKEN),--token "$(TOKEN)",) $(ARGS)
 
-release-scores: ## P3: plant the ServiceNow needles, run the N5 planted rows on the INSTALLED connector, append a row (version, commit, model, per-scenario score) to docs/release_scores.jsonl. CONFIG=<ServiceNow config> required; RUNS= (default 1; paid when the box model is paid); SHOW=1 prints the table, no box
-	@$(if $(SHOW),$(PY) "$(REPO)/scripts/release_scores.py" --show,$(with_env); $(PY) "$(REPO)/scripts/release_scores.py" --role "$(or $(ROLE),experimental)" --config "$(CONFIG)" --runs $(or $(RUNS),1) $(ARGS))
+release-scores: ## S1 haystack gate: plant per-run needles in every source that has a config (ServiceNow CONFIG= required; SIEM_CONFIG= and EDR_CONFIG= add FortiSIEM and FortiEDR, which also need PLANTER_SIEM_CMD / PLANTER_EDR_CMD in the env file), run the planted rows on the INSTALLED connector, clean up, append a row (version, commit, model, per-scenario found/cited/distractors/calls/secs, noise per source, sources skipped) to docs/release_scores.jsonl. RUNS= (default 1; paid when the box model is paid); SHOW=1 prints the table, no box
+	@$(if $(SHOW),$(PY) "$(REPO)/scripts/release_scores.py" --show,$(with_env); $(PY) "$(REPO)/scripts/release_scores.py" --role "$(or $(ROLE),experimental)" --config "$(CONFIG)" $(if $(SIEM_CONFIG),--config "fortisiem=$(SIEM_CONFIG)") $(if $(EDR_CONFIG),--config "fortiedr=$(EDR_CONFIG)") --runs $(or $(RUNS),1) $(ARGS))
 
 
 # --- widget side (delegates to the fsr_all_widgets repo) -------------------

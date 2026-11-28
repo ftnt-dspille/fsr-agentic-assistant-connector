@@ -32,7 +32,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import secrets
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -40,6 +42,8 @@ from typing import Any
 _HERE = Path(__file__).resolve().parent
 _REPO = _HERE.parent
 sys.path.insert(0, str(_REPO))
+
+from scripts import planter_sources as PS  # noqa: E402  (FortiSIEM / FortiEDR generators)
 
 SCENARIO_DIR = _HERE / "planted"
 DEFAULT_STATE = _REPO / "scratch" / "planted_state.json"
@@ -68,6 +72,15 @@ def load_scenario(name_or_path: str) -> dict:
     labels = [i.get("label") for i in items]
     if len(set(labels)) != len(labels) or not all(labels):
         raise PlanterError(f"{p.name}: item labels must be unique and non-empty")
+    spec.setdefault("source", CONNECTOR)
+    if PS.is_generated(spec):
+        for key in ("connector", "generator", "readback"):
+            if not spec.get(key):
+                raise PlanterError(f"{p.name}: a generated source needs {key!r}")
+        for i in items:
+            if not i.get("host") or not i.get("event"):
+                raise PlanterError(f"{p.name}: item {i['label']!r} needs a host and a named event")
+        return spec
     for i in items:
         if TEST_LABEL not in str(i.get("short_description", "")):
             raise PlanterError(f"{p.name}: item {i['label']!r} must carry {TEST_LABEL} "
@@ -183,6 +196,7 @@ def plant(client: Any, scenario: dict, config: str, state: dict) -> list[dict]:
                                f"cannot track it for cleanup")
         entry = {"scenario": scenario["name"], "label": item["label"], "role": item["role"],
                  "token": token, "table": table, "sys_id": ids[0], "config": config,
+                 "source": scenario.get("source", CONNECTOR),
                  "cleaned": False}
         state["items"].append(entry)
         made.append(entry)
@@ -261,6 +275,12 @@ def cleanup(client: Any, state: dict) -> list[dict]:
     for it in state.get("items", []):
         if it.get("cleaned"):
             continue
+        if it.get("generated"):
+            PS.cleanup(client, load_scenario(it["scenario"]), it)
+            it["cleaned"] = True
+            done.append(it)
+            save_state_hook(state)
+            continue
         if it["table"] == SIR_TABLE:
             _run(client, "delete_SIR", {"sir_sys_id": it["sys_id"], "table_name": it["table"]},
                  it["config"])
@@ -272,6 +292,72 @@ def cleanup(client: Any, state: dict) -> list[dict]:
         done.append(it)
         save_state_hook(state)
     return done
+
+
+# ------------------------------------------------------------- haystack ---
+def resolve_scenarios(name_or_path: str) -> list[dict]:
+    """A scenario name, or a set file (`{"scenarios": [...]}`), as loaded scenarios."""
+    p = Path(name_or_path)
+    if not p.exists():
+        p = SCENARIO_DIR / f"{name_or_path}.json"
+    if p.exists() and "scenarios" in json.loads(p.read_text()):
+        return [load_scenario(n) for n in json.loads(p.read_text())["scenarios"]]
+    return [load_scenario(name_or_path)]
+
+
+def parse_configs(values: list[str] | None) -> dict[str, str]:
+    """`--config NAME` is the ServiceNow config; `--config fortisiem=NAME` names a source's."""
+    out: dict[str, str] = {}
+    for v in values or []:
+        src, _, name = v.partition("=")
+        if name:
+            out[src] = name
+        else:
+            out[CONNECTOR] = v
+    return out
+
+
+def plant_haystack(client: Any, scenarios: list[dict], configs: dict[str, str], state: dict, *,
+                   env: dict | None = None, runner: Any = subprocess.run, sleep: Any = None) -> list[dict]:
+    """Plant every scenario whose source has a config (and, for a generated
+    source, a generator command). A source that cannot be planted is SKIPPED
+    and recorded in `state["skipped"]` with the reason: a skip is never a pass.
+    Generated sources are waited on until the connector can read each item back."""
+    env = os.environ if env is None else env
+    made: list[dict] = []
+    state.setdefault("skipped", [])
+    for sc in scenarios:
+        src = sc["source"]
+        if tokens_for(state, sc["name"]):
+            raise PlanterError(f"{sc['name']} is already planted; cleanup first")
+        cfg = configs.get(src)
+        if not cfg:
+            state["skipped"].append({"source": src, "why": f"no config named for {src}"})
+            continue
+        if not PS.is_generated(sc):
+            made += plant(client, sc, cfg, state)
+            continue
+        try:
+            entries = PS.plant(client, sc, cfg, state, env=env, token_fn=new_token,
+                               runner=runner, save=save_state_hook)
+        except PS.GeneratorUnavailable as e:
+            state["skipped"].append({"source": src, "why": str(e)})
+            continue
+        kw = {"sleep": sleep} if sleep else {}
+        PS.wait_for_all(client, sc, entries, **kw)
+        save_state_hook(state)
+        made += entries
+    return made
+
+
+def haystack_noise(client: Any, scenarios: list[dict], configs: dict[str, str], state: dict) -> dict[str, int]:
+    """{source: background items} counted from each planted source's connector."""
+    out: dict[str, int] = {}
+    for sc in scenarios:
+        planted = sum(1 for i in state.get("items", []) if i["scenario"] == sc["name"])
+        if planted and PS.is_generated(sc) and configs.get(sc["source"]):
+            out[sc["source"]] = PS.noise_count(client, sc, configs[sc["source"]], planted)
+    return out
 
 
 # --------------------------------------------------------------------- CLI ---
@@ -286,10 +372,12 @@ def _client():
 def main(argv: list[str] | None = None, client: Any = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("verb", choices=["health", "plant", "find", "cleanup"])
-    ap.add_argument("--scenario", default="snow_incident_needle")
-    ap.add_argument("--config", help="ServiceNow config name (required for plant; "
-                                     "find/cleanup default to the state file's)")
+    ap.add_argument("verb", choices=["health", "plant", "find", "cleanup", "noise"])
+    ap.add_argument("--scenario", default="snow_incident_needle",
+                    help="a scenario, or a set such as `haystack` (every source)")
+    ap.add_argument("--config", action="append",
+                    help="ServiceNow config name, or SOURCE=NAME for another source; repeat "
+                         "(required for plant; find/cleanup default to the state file's)")
     ap.add_argument("--token")
     ap.add_argument("--state", default=str(DEFAULT_STATE))
     a = ap.parse_args(argv)
@@ -302,27 +390,41 @@ def main(argv: list[str] | None = None, client: Any = None) -> int:
 
     state = load_state(a.state)
     state["_path"] = a.state
+    configs = parse_configs(a.config)
+    snow_cfg = configs.get(CONNECTOR)
+    if a.verb == "noise":
+        counts = haystack_noise(client, resolve_scenarios(a.scenario), configs or {
+            i["source"]: i["config"] for i in state["items"]}, state)
+        print(json.dumps(counts, sort_keys=True))
+        return 0
     if a.verb == "plant":
-        if not a.config:
+        if not configs:
             raise SystemExit("plant needs --config <ServiceNow config name> (check `health` first)")
-        if tokens_for(state, a.scenario):
-            raise SystemExit("this scenario is already planted; cleanup first")
-        for e in plant(client, load_scenario(a.scenario), a.config, state):
-            print(f"planted {e['label']:<22} token={e['token']} id=...{e['sys_id'][-4:]}")
+        try:
+            made = plant_haystack(client, resolve_scenarios(a.scenario), configs, state)
+        except (PlanterError, PS.SourceError) as e:
+            save_state_hook(state)
+            raise SystemExit(f"plant stopped: {e}; cleanup will remove what was planted")
+        for e in made:
+            ref = e["sys_id"][-4:] if e.get("sys_id") else ",".join(i[-4:] for i in e.get("ids", []))
+            print(f"planted {e['label']:<22} {e['source']:<10} token={e['token']} id=...{ref}")
+        for sk in state.get("skipped", []):
+            print(f"SKIPPED {sk['source']}: {sk['why']}")
+        save_state_hook(state)
         return 0
     if a.verb == "find":
-        known = {i["token"]: i for i in state["items"]}
-        targets = ([(a.token, a.config or known.get(a.token, {}).get("config", ""),
+        known = {i["token"]: i for i in state["items"] if not i.get("generated")}
+        targets = ([(a.token, snow_cfg or known.get(a.token, {}).get("config", ""),
                      known.get(a.token, {}).get("table", "incident"),
                      known.get(a.token, {}).get("sys_id"))] if a.token else
                    [(i["token"], i["config"], i["table"], i["sys_id"]) for i in state["items"]
-                    if not i.get("cleaned")])
+                    if not i.get("cleaned") and not i.get("generated")])
         if not targets:
             print("nothing planted")
             return 0
         total = 0
         for tok, cfg, table, sid in targets:
-            ids = find(client, tok, cfg or a.config, table, sid)
+            ids = find(client, tok, cfg or snow_cfg, table, sid)
             total += len(ids)
             print(f"{tok}: {[i[-4:] for i in ids]}")
         return 0 if total else 1

@@ -1,0 +1,17 @@
+{
+  "name": "edr_planted_find_event",
+  "category": "planted_needle",
+  "intent": "triage",
+  "planted": {"scenario": "edr_event_needle"},
+  "requires": ["connector:fortinet-fortiedrv2"],
+  "why": [
+    "Live-only: finds an EDR event the host-side generator raised. The ask names the host and the behaviour (an archive tool), never the per-run token. A benign installer event on the same host and one on another host carry other tokens and must not be shown."
+  ],
+  "steps": [
+    {"user": "Did FortiEDR flag an archive tool running on build-07 recently? What does it say?"}
+  ],
+  "expect": {
+    "planted_token": {"labels": ["needle"]},
+    "planted_not_shown": {"labels": ["distractor_similar", "distractor_other_host"]}
+  }
+}

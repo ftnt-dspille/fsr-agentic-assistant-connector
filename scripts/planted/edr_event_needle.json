@@ -1,0 +1,27 @@
+{
+ "name": "edr_event_needle",
+ "source": "fortiedr",
+ "connector": "fortinet-fortiedrv2",
+ "why": [
+  "One EDR event the agent should find, plus distractors. Raised by the benign",
+  "host-side alert generator (command from $PLANTER_EDR_CMD, gitignored env",
+  "file); confirm the EDR collector is online by last sync before planting.",
+  "Read back with the connector's event list by device, the surface the agent's",
+  "EDR lookup uses. Parameter shapes for readback, cleanup and noise and the",
+  "generator's event names are confirmed by the first live run."
+ ],
+ "generator": {"env": "PLANTER_EDR_CMD"},
+ "readback": {
+  "operation": "get_event_list",
+  "params": {"device": "{host}"},
+  "wait_secs": 300,
+  "poll_secs": 20
+ },
+ "cleanup": {"operation": "update_event", "params": {"eventIds": "{id}", "update_fields": {"handled": true}}},
+ "noise": {"operation": "get_event_list", "params": {"firstSeenFrom": "-2h"}},
+ "items": [
+  {"label": "needle", "role": "needle", "host": "build-07", "event": "suspicious_archive_tool", "count": 1},
+  {"label": "distractor_similar", "role": "distractor", "host": "build-07", "event": "benign_installer", "count": 1},
+  {"label": "distractor_other_host", "role": "distractor", "host": "fin-02", "event": "benign_installer", "count": 1}
+ ]
+}
