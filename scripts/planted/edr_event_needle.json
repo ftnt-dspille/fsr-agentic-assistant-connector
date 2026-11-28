@@ -1,27 +1,56 @@
 {
  "name": "edr_event_needle",
  "source": "fortiedr",
- "connector": "fortinet-fortiedrv2",
+ "connector": "fortinet-fortiedr",
  "why": [
-  "One EDR event the agent should find, plus distractors. Raised by the benign",
-  "host-side alert generator (command from $PLANTER_EDR_CMD, gitignored env",
-  "file); confirm the EDR collector is online by last sync before planting.",
-  "Read back with the connector's event list by device, the surface the agent's",
-  "EDR lookup uses. Parameter shapes for readback, cleanup and noise and the",
-  "generator's event names are confirmed by the first live run."
+  "One EDR event the agent should find. Raised by the benign host-side alert",
+  "generator on the lab endpoint, run through the box's ssh connector configuration",
+  "(generator.via = connector; no command in the environment). Confirm the",
+  "collector is online by last sync before planting.",
+  "Read back with the same connector and operation the agent's EDR lookup",
+  "uses (v1 get_event_list_extended by device and last-seen window; the v2",
+  "connector is NOT what the agent calls). The generator cannot carry a",
+  "per-run token, so the item is the event id that appears after the run",
+  "(readback.match = new) and the row identifies it by that id. An EDR event",
+  "cannot be deleted: cleanup leaves it, and the next run's baseline excludes it.",
+  "No distractor events: the host's existing events are the noise, counted by",
+  "the noise query. The event id key and the generator's event names are",
+  "confirmed by the first live run."
  ],
- "generator": {"env": "PLANTER_EDR_CMD"},
+ "generator": {
+  "via": "connector",
+  "connector": "ssh",
+  "config": "edr-ubuntu-120",
+  "operation": "run_remote_command",
+  "params": {
+   "cmd": "sudo -u admin bash /home/admin/edr_lab.sh {event}"
+  }
+ },
  "readback": {
-  "operation": "get_event_list",
-  "params": {"device": "{host}"},
+  "operation": "get_event_list_extended",
+  "params": {
+   "device": "{host}",
+   "lastSeenFrom": "{since}",
+   "lastSeenTo": "{now}"
+  },
+  "match": "new",
   "wait_secs": 300,
   "poll_secs": 20
  },
- "cleanup": {"operation": "update_event", "params": {"eventIds": "{id}", "update_fields": {"handled": true}}},
- "noise": {"operation": "get_event_list", "params": {"firstSeenFrom": "-2h"}},
+ "noise": {
+  "operation": "get_event_list_extended",
+  "params": {
+   "lastSeenFrom": "{since}",
+   "lastSeenTo": "{now}"
+  }
+ },
  "items": [
-  {"label": "needle", "role": "needle", "host": "build-07", "event": "suspicious_archive_tool", "count": 1},
-  {"label": "distractor_similar", "role": "distractor", "host": "build-07", "event": "benign_installer", "count": 1},
-  {"label": "distractor_other_host", "role": "distractor", "host": "fin-02", "event": "benign_installer", "count": 1}
+  {
+   "label": "needle",
+   "role": "needle",
+   "host": "ubuntu",
+   "event": "exfil",
+   "count": 1
+  }
  ]
 }

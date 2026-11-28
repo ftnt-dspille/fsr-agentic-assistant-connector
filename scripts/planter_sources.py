@@ -14,8 +14,8 @@ placeholders filled per item. It is split with shlex and run without a shell.
 Scenario shape (see scripts/planted/siem_incident_needle.json):
 
     "source": "fortisiem", "connector": "<connector name>",
-    "generator": {"env": "PLANTER_SIEM_CMD"},
-    "readback": {"operation": ..., "params": {... "{host}" ...},
+    "generator": {"env": "PLANTER_SIEM_CMD"},   # or {"via": "connector", "connector", "config", "operation", "params"}
+    "readback": {"operation": ..., "params": {... "{host}" "{since}" "{now}" ...},
                  "wait_secs": 600, "poll_secs": 30,
                  "status_field": "incidentStatus", "closed": ["Cleared"]},
     "cleanup":  {"operation": ..., "params": {... "{id}" ...}},
@@ -24,6 +24,14 @@ Scenario shape (see scripts/planted/siem_incident_needle.json):
 
 A record matches an item when its own fields carry the item's per-run token;
 the generator is told to put the token in a field the connector returns.
+
+A generator that cannot carry a token (the EDR host-side script raises a named
+detection, nothing more) sets `"match": "new"` in `readback`: the planter takes
+the host's event ids BEFORE running the generator, and the item is the event id
+that appears after. That id is recorded as the item's `number`, so the grader
+identifies the event by it (`planted_record`). An EDR event cannot be deleted, so
+with no `cleanup` operation the item is marked cleaned without a read-back
+(the next run's baseline includes it).
 """
 from __future__ import annotations
 
@@ -48,10 +56,19 @@ def is_generated(scenario_or_entry: dict) -> bool:
     return bool(scenario_or_entry.get("generator") or scenario_or_entry.get("generated"))
 
 
+EDR_TIME = "%Y-%m-%dT%H:%M:%S.000Z"   # the format the agent's EDR lookup sends
+
+
+def _times(hours: float = 2.0) -> dict[str, str]:
+    now = time.time()
+    return {"now": time.strftime(EDR_TIME, time.gmtime(now)),
+            "since": time.strftime(EDR_TIME, time.gmtime(now - hours * 3600))}
+
+
 def _fill(template: Any, **vals: str) -> Any:
     if isinstance(template, str):
         out = template
-        for k, v in vals.items():
+        for k, v in {**_times(), **vals}.items():
             out = out.replace("{" + k + "}", str(v))
         return out
     if isinstance(template, dict):
@@ -59,6 +76,30 @@ def _fill(template: Any, **vals: str) -> Any:
     if isinstance(template, list):
         return [_fill(v, **vals) for v in template]
     return template
+
+
+def _run_generator(client: Any, scenario: dict, item: dict, token: str, env: dict, runner: Callable) -> None:
+    """Raise the item's events. `generator.via == "connector"` runs a remote command
+    through a connector configuration on the box (the ssh connector reaching the
+    endpoint that carries the generator); otherwise an operator command from the
+    environment is run locally."""
+    g = scenario["generator"]
+    if g.get("via") != "connector":
+        cmd = generator_command(scenario, item, token, env)
+        done = runner(cmd, capture_output=True, text=True, timeout=180)
+        if getattr(done, "returncode", 1) != 0:
+            raise SourceError(f"generator for {item['label']!r} exited {done.returncode}: "
+                              f"{str(getattr(done, 'stderr', ''))[:200]}")
+        return
+    cfg = g["config"]
+    if cfg not in {getattr(c, "name", None) for c in client.connectors.configurations(g["connector"])}:
+        raise GeneratorUnavailable(f"{scenario['name']}: no {g['connector']} configuration named {cfg!r} on this box")
+    res = client.connectors.execute(g["connector"], g["operation"], config=cfg, params=_fill(
+        g.get("params", {}), token=token, host=item.get("host", ""), event=item.get("event", ""),
+        count=item.get("count", 1)))
+    if not getattr(res, "ok", False):
+        raise SourceError(f"generator for {item['label']!r} failed: "
+                          f"{str(getattr(res, 'message', '') or res)[:200]}")
 
 
 def generator_command(scenario: dict, item: dict, token: str, env: dict) -> list[str]:
@@ -128,23 +169,31 @@ def plant(client: Any, scenario: dict, config: str, state: dict, *, env: dict,
     made = []
     for item in scenario["items"]:
         token = token_fn()
-        cmd = generator_command(scenario, item, token, env)
-        done = runner(cmd, capture_output=True, text=True, timeout=180)
-        if getattr(done, "returncode", 1) != 0:
-            raise SourceError(f"generator for {item['label']!r} exited {done.returncode}: "
-                              f"{str(getattr(done, 'stderr', ''))[:200]}")
+        baseline = (_ids_on_host(client, scenario, config, item.get("host", ""))
+                    if scenario["readback"].get("match") == "new" else None)
+        _run_generator(client, scenario, item, token, env, runner)
         entry = {"scenario": scenario["name"], "label": item["label"], "role": item["role"],
                  "token": token, "source": scenario["source"], "generated": True,
                  "host": item.get("host", ""), "config": config, "cleaned": False,
                  "ids": []}
+        if baseline is not None:
+            entry["baseline"] = baseline
         state["items"].append(entry)
         made.append(entry)
         save(state)
     return made
 
 
+def _ids_on_host(client: Any, scenario: dict, config: str, host: str) -> list[str]:
+    data = _run_op(client, scenario, config, scenario["readback"], host=host, token="")
+    return sorted({_record_id(r) for r in _walk_records(data) if _record_id(r)})
+
+
 def find(client: Any, scenario: dict, entry: dict) -> list[str]:
     rb = scenario["readback"]
+    if rb.get("match") == "new":
+        seen = set(entry.get("baseline") or [])
+        return [i for i in _ids_on_host(client, scenario, entry["config"], entry["host"]) if i not in seen]
     data = _run_op(client, scenario, entry["config"], rb, host=entry["host"], token=entry["token"])
     return matching(data, entry["token"], rb)
 
@@ -162,6 +211,8 @@ def wait_for_all(client: Any, scenario: dict, entries: list[dict], *,
             ids = find(client, scenario, e)
             if ids:
                 e["ids"] = ids
+                if rb.get("match") == "new":
+                    e["number"] = ids[0]          # the grader identifies the event by its id
                 pending.remove(e)
         if not pending:
             return
@@ -175,6 +226,8 @@ def cleanup(client: Any, scenario: dict, entry: dict) -> None:
     """Clear what the planter raised (ids found at plant time), then require the
     read-back to show nothing open. Mark cleaned only after that."""
     cl = scenario.get("cleanup")
+    if not cl and scenario["readback"].get("match") == "new":
+        return          # an EDR event cannot be removed; the next run's baseline includes it
     if cl:
         for rid in entry["ids"]:
             _run_op(client, scenario, entry["config"], cl, id=rid, token=entry["token"])

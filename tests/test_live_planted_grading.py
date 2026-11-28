@@ -177,9 +177,10 @@ def test_planted_rows_are_live_only_well_formed_and_token_free():
         assert not spec.get("mount")
         chat_sweep.build_graders(spec["expect"], where=p.name)  # every expectation is registered
         want = spec["expect"].get("planted_token", {}).get("labels", [])  # a row may grade a host + incident instead
-        hidden = spec["expect"]["planted_not_shown"]["labels"]
+        want += spec["expect"].get("planted_record", {}).get("labels", [])
+        hidden = spec["expect"].get("planted_not_shown", {}).get("labels", [])
         assert all(labels[l] == "needle" for l in want)
-        assert set(hidden) == {l for l, r in labels.items() if r == "distractor"}
+        assert set(hidden) == {l for l, r in labels.items() if r == "distractor"}   # none planted, none hidden
         for st in spec["steps"]:
             assert "{token}" not in st["user"] and "NDL-" not in st["user"]
     # the offline sweep never loads them: a planted row cannot fail offline for want of a token
