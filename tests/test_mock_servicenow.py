@@ -343,3 +343,119 @@ def test_mock_up_fails_when_the_refreshed_config_is_not_available(tmp_path, monk
     monkeypatch.setattr(P, "_REPO", tmp_path)
     assert P.mock_box("mock-up", ssh="admin@box", runner=_Runner(), role="experimental",
                       client=_Cfg(status="Disconnected")) == 1
+
+
+# ---- the standing mock: persistence, creds, the remote install, the other box's config -------
+def test_a_persisted_store_keeps_its_tickets_and_numbering_across_a_restart(tmp_path):
+    f = str(tmp_path / "store.json")
+    a = M.Store(persist=f)
+    r1 = a.create("incident", {"short_description": "kept"})
+    rec, _ = a.update("incident", r1["sys_id"], {"short_description": "kept v2"})
+    b = M.Store(persist=f)                                    # a restart
+    assert b.tables["incident"][r1["sys_id"]]["short_description"] == "kept v2"
+    assert b.create("incident", {})["number"] != r1["number"]     # numbering continues, no duplicate INC
+    s = M.Store(persist=f)
+    sid = next(iter(s.tables["incident"]))
+    s.update("incident", sid, {"state": 7, "close_code": "Solved (Permanently)", "close_notes": "x"})
+    assert M.Store(persist=f).tables["incident"][sid]["active"] == "false"       # closes persist
+    s.create("sn_si_incident", {})
+    sir = next(iter(s.tables["sn_si_incident"]))
+    s.delete("sn_si_incident", sir)
+    assert sir not in M.Store(persist=f).tables.get("sn_si_incident", {})        # deletes persist
+
+
+def test_a_store_without_persist_writes_nothing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    M.Store().create("incident", {})
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_standing_creds_are_minted_once_and_reused(tmp_path):
+    p = tmp_path / "scratch" / "c.json"
+    u1, p1 = P.standing_creds(p)
+    assert (u1, p1) == P.standing_creds(p) and len(p1) >= 20
+    assert oct(p.stat().st_mode & 0o777) == "0o600"
+
+
+ENV = {"MOCK_SSH": "root@mock.example.com", "MOCK_SSH_PORT": "2222", "MOCK_PUBLIC_URL": "https://mock.example.com:8443"}
+
+
+def test_standing_up_installs_a_unit_on_the_named_host_and_points_the_config_at_the_public_url(tmp_path):
+    r, c = _Runner(), _Cfg()
+    assert P.mock_standing("mock-standing-up", env=ENV, runner=r, for_client=c, creds_path=tmp_path / "c.json") == 0
+    kinds = [x[0] for x in r.cmds]
+    assert kinds == ["ssh", "scp", "ssh"]
+    assert all("mock.example.com" in " ".join(x) for x in r.cmds) and "-p" in r.cmds[0] and "-P" in r.cmds[1]
+    assert not any("mock_snow/" in " ".join(x) or "127.0.0.1" in x[-1] for x in r.cmds[:2])
+    (connector, cfg, name, default), = c.upserts
+    assert (connector, name, default) == ("servicenow", "mock-snow", False)
+    assert cfg["server_url"] == "https://mock.example.com:8443"                  # the LXC, not the box's loopback
+    assert cfg["password"] == P.standing_creds(tmp_path / "c.json")[1]
+
+
+def test_standing_restart_reuses_the_credentials(tmp_path):
+    cs = [_Cfg(), _Cfg()]
+    for c in cs:
+        P.mock_standing("mock-standing-up", env=ENV, runner=_Runner(), for_client=c, creds_path=tmp_path / "c.json")
+    assert cs[0].upserts[0][1]["password"] == cs[1].upserts[0][1]["password"]
+
+
+def test_standing_up_without_a_configured_host_refuses_before_sending_anything():
+    r = _Runner()
+    with pytest.raises(P.PlanterError, match="MOCK_SSH"):
+        P.mock_standing("mock-standing-up", env={}, runner=r)
+    assert r.cmds == []
+    with pytest.raises(P.PlanterError, match="https"):
+        P.mock_standing("mock-standing-up", env={**ENV, "MOCK_PUBLIC_URL": "http://x"}, runner=r, for_client=_Cfg())
+    assert r.cmds == []
+
+
+def test_standing_up_fails_when_the_for_box_config_is_not_available(tmp_path):
+    assert P.mock_standing("mock-standing-up", env=ENV, runner=_Runner(), for_client=_Cfg("Disconnected"),
+                           creds_path=tmp_path / "c.json") == 1
+
+
+def test_standing_up_stops_when_the_unit_does_not_start(tmp_path):
+    c = _Cfg()
+    assert P.mock_standing("mock-standing-up", env=ENV, runner=_Runner(rc=1), for_client=c,
+                           creds_path=tmp_path / "c.json") == 1
+    assert c.upserts == []
+
+
+def test_standing_down_removes_the_unit_but_keeps_the_store():
+    r = _Runner()
+    assert P.mock_standing("mock-standing-down", env=ENV, runner=r) == 0
+    cmd = r.cmds[0][-1]
+    assert "disable --now" in cmd and "mock_snow_store" not in cmd
+
+
+def test_the_gates_mock_down_does_not_touch_the_standing_mock():
+    gate = P.mock_down_script()
+    assert P.STANDING_UNIT not in gate and P.STANDING_DIR not in gate
+    assert f"~/{P.MOCK_DIR}" not in P.standing_remove_script()
+    assert P.STANDING_UNIT not in P.mock_up_script(18443, "u", "p")
+
+
+def test_the_install_script_writes_a_unit_with_restart_and_a_private_password_file(tmp_path, monkeypatch):
+    """Run the real script text with fake systemctl/openssl: the unit and env file it writes."""
+    import os
+    import stat
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    for name in ("systemctl", "openssl"):
+        (bin_ / name).write_text("#!/bin/sh\n[ \"$1\" = is-active ] && echo active\nexit 0\n")
+        (bin_ / name).chmod(0o755)
+    units, work = tmp_path / "units", tmp_path / "opt"
+    units.mkdir()
+    work.mkdir()
+    monkeypatch.setattr(P, "UNIT_DIR", str(units))
+    monkeypatch.setattr(P, "STANDING_DIR", str(work))
+    out = subprocess.run(["bash", "-c", P.standing_install_script(443, "mock-user", "pw-123")],
+                         env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"}, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    unit = (units / f"{P.STANDING_UNIT}.service").read_text()
+    assert "Restart=always" in unit and "WantedBy=multi-user.target" in unit
+    assert "--port 443 --tls" in unit and "--persist" in unit and "pw-123" not in unit   # the password is not in the unit
+    env = work / "env"
+    assert env.read_text() == "MOCK_SNOW_PASSWORD=pw-123\n"
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600

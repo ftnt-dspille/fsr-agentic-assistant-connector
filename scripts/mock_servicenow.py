@@ -73,14 +73,35 @@ def _now() -> str:
 class Store:
     """Tables of records, kept in insertion order."""
 
-    def __init__(self, close_codes=DEFAULT_CLOSE_CODES, delete_tables=("sn_si_incident",)):
+    def __init__(self, close_codes=DEFAULT_CLOSE_CODES, delete_tables=("sn_si_incident",),
+                 persist: str | None = None):
         self.tables: dict[str, dict[str, dict]] = {}
+        self.persist = persist
         self.close_codes = tuple(close_codes)
         self.delete_tables = set(delete_tables)
         self.lock = threading.Lock()
         self._n = 10000
         with open(TEMPLATE_PATH) as f:
             self.template = json.load(f)
+        self._load()
+
+    # -- persistence: a standing mock keeps its tickets across a restart ---
+    def _load(self) -> None:
+        if not self.persist or not os.path.exists(self.persist):
+            return
+        with open(self.persist) as f:
+            data = json.load(f)
+        self.tables = data.get("tables", {})
+        self._n = max(int(data.get("n", 0)), self._n)
+
+    def _save(self) -> None:
+        """Write the whole store atomically (temp file, then rename); the caller holds the lock."""
+        if not self.persist:
+            return
+        tmp = f"{self.persist}.tmp"
+        with open(tmp, "w") as f:
+            json.dump({"n": self._n, "tables": self.tables}, f)
+        os.replace(tmp, self.persist)
 
     # -- records ---------------------------------------------------------
     def create(self, table: str, body: dict) -> dict:
@@ -99,6 +120,7 @@ class Store:
                     continue
                 rec[k] = str(v) if isinstance(v, (int, float)) else v
             self.tables.setdefault(table, {})[sid] = rec
+            self._save()
             return rec
 
     def update(self, table: str, sys_id: str, body: dict):
@@ -124,6 +146,7 @@ class Store:
             merged["sys_mod_count"] = str(int(rec.get("sys_mod_count") or 0) + 1)
             rec.clear()
             rec.update(merged)
+            self._save()
             return rec, None
 
     def delete(self, table: str, sys_id: str):
@@ -133,6 +156,7 @@ class Store:
             if sys_id not in self.tables.get(table, {}):
                 return (404, "No Record found", "Record doesn't exist or ACL restricts the record retrieval")
             del self.tables[table][sys_id]
+            self._save()
             return None
 
     def list(self, table: str, params: dict) -> list[dict]:
@@ -341,11 +365,14 @@ def main(argv=None) -> int:
                     help="resolution codes the close data policy accepts, `|` separated")
     ap.add_argument("--delete-tables", default="sn_si_incident",
                     help="tables the user may DELETE from, comma separated (default: the security incident table only)")
+    ap.add_argument("--persist", default=None,
+                    help="a JSON file the store is loaded from and saved to on every write, so a restart keeps its tickets")
     a = ap.parse_args(argv)
     if not a.password:
         raise SystemExit("--password (or MOCK_SNOW_PASSWORD) is required")
     store = Store(close_codes=a.close_codes.split("|"),
-                  delete_tables=[t for t in a.delete_tables.split(",") if t])
+                  delete_tables=[t for t in a.delete_tables.split(",") if t],
+                  persist=a.persist)
     srv = make_server(a.host, a.port, user=a.user, password=a.password, store=store,
                       tls=(a.cert, a.key) if a.tls else None)
     print(f"mock servicenow on {'https' if a.tls else 'http'}://{a.host}:{srv.server_address[1]}", flush=True)

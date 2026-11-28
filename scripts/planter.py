@@ -23,6 +23,14 @@ Verbs:
            box (loopback, TLS) for runs when no real instance is reachable; mock-up
            writes scratch/mock_snow.env with the values for `make configure
            WHAT=servicenow` (server_url is the box's own loopback).
+  mock-standing-up / mock-standing-down   a STANDING mock for a long unattended run
+           (the stable box cannot be ssh'd and must not run it): a systemd unit on a
+           dedicated mock host named by $MOCK_SSH (+ MOCK_SSH_PORT, MOCK_SSH_KEY),
+           TLS on 443, credentials kept in scratch/mock_snow_standing.json and
+           reused on restart, tickets persisted to a file; the gate's mock-up /
+           mock-down never touch it. FOR=<alias> upserts and health-checks the
+           `mock-snow` config on that box over REST (config, not code), pointing at
+           $MOCK_PUBLIC_URL. All of these come from the environment, none are tracked.
 
 Cleanup: the connector exposes a delete only for the security-incident table
 (`delete_SIR`, hard-wired to it). Any other table is CLOSED instead
@@ -426,13 +434,14 @@ def mock_env_text(port: int, user: str, password: str) -> str:
 MOCK_CONFIG = "mock-snow"
 
 
-def refresh_mock_config(client: Any, port: int, user: str, password: str) -> bool:
+def refresh_mock_config(client: Any, port: int, user: str, password: str, *,
+                        server_url: str | None = None) -> bool:
     """Upsert the `mock-snow` ServiceNow config with THIS start's credentials, then
     health-check it. Every mock-up mints a new password, so a config made earlier
     goes stale ("User Not Authenticated" at the next plant); doing it here keeps
     the config and the running mock in step. Not made the default: release-scores
     flips the default for its own run."""
-    cfg = {"server_url": f"https://127.0.0.1:{port}", "username": user, "password": password,
+    cfg = {"server_url": server_url or f"https://127.0.0.1:{port}", "username": user, "password": password,
            "verify_ssl": False, "authentication_type": "Basic Authentication"}
     client.connectors.upsert_configuration(CONNECTOR, cfg, name=MOCK_CONFIG, default=False)
     hc = client.connectors.healthcheck(CONNECTOR, config=MOCK_CONFIG)
@@ -471,6 +480,122 @@ def mock_box(verb: str, *, port: int = 18443, ssh: str | None = None, runner: An
     return 0
 
 
+# ------------------------------------------------- standing mock ServiceNow ---
+# A dedicated host (an LXC in the lab pod) runs this mock as a systemd unit, TLS on
+# 443, so the stable box (no ssh, no code) can point a config at it for a week-long
+# unattended run. Where it lives comes from the environment, never from tracked code:
+#   MOCK_SSH=<user@host>  MOCK_SSH_PORT=<port>  MOCK_SSH_KEY=<key file, optional>
+#   MOCK_PUBLIC_URL=https://<host>:<port>   (what the FOR box's connector dials)
+STANDING_DIR = "/opt/mock_snow_standing"
+UNIT_DIR = "/etc/systemd/system"
+STANDING_UNIT = "mock-snow-standing"
+STANDING_STORE = "mock_snow_store.json"        # survives mock-standing-down and a restart
+STANDING_PORT = 443
+STANDING_CREDS = _REPO / "scratch" / "mock_snow_standing.json"
+STANDING_FILES = MOCK_FILES
+
+
+def standing_creds(path: Path | None = None) -> tuple[str, str]:
+    """(user, password): minted once, kept in a gitignored file, reused on every restart
+    (the config on the other box holds the same password)."""
+    p = Path(path or STANDING_CREDS)
+    if p.exists():
+        d = json.loads(p.read_text())
+        if d.get("user") and d.get("password"):
+            return d["user"], d["password"]
+    d = {"user": "mock-user", "password": secrets.token_urlsafe(18)}
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(d))
+    p.chmod(0o600)
+    return d["user"], d["password"]
+
+
+def standing_install_script(port: int, user: str, password: str) -> str:
+    """Remote shell (as root): install the unit, a 10-year self-signed cert and a 0600
+    env file holding the password, then (re)start. Restart=always plus enable means it
+    survives a crash and a reboot."""
+    unit = (f"[Unit]\nDescription=standing mock ServiceNow\nAfter=network.target\n\n[Service]\n"
+            f"WorkingDirectory={STANDING_DIR}\nEnvironmentFile={STANDING_DIR}/env\n"
+            f"ExecStart=/usr/bin/env python3 mock_servicenow.py --host 0.0.0.0 --port {port} --tls "
+            f"--user {user} --persist {STANDING_DIR}/{STANDING_STORE}\nRestart=always\nRestartSec=3\n\n"
+            f"[Install]\nWantedBy=multi-user.target\n")
+    return (f"set -e; cd {STANDING_DIR}; "
+            f"[ -f mock_snow.crt ] || openssl req -x509 -newkey rsa:2048 -nodes -keyout mock_snow.key "
+            f"-out mock_snow.crt -days 3650 -subj /CN=mock-snow >/dev/null 2>&1; "
+            f"umask 077; printf 'MOCK_SNOW_PASSWORD=%s\\n' '{password}' > env; "
+            f"printf '{unit}' > {UNIT_DIR}/{STANDING_UNIT}.service; "
+            f"systemctl daemon-reload; systemctl enable {STANDING_UNIT} >/dev/null 2>&1; "
+            f"systemctl restart {STANDING_UNIT}; sleep 1; systemctl is-active {STANDING_UNIT}")
+
+
+def standing_remove_script() -> str:
+    """Stop and disable the unit and drop the code, cert and password; the ticket store stays."""
+    return (f"systemctl disable --now {STANDING_UNIT} 2>/dev/null; rm -f {UNIT_DIR}/{STANDING_UNIT}.service; "
+            f"systemctl daemon-reload; cd {STANDING_DIR} 2>/dev/null && rm -f env mock_snow.crt mock_snow.key "
+            f"mock_servicenow.py mock_servicenow_incident.json; true")
+
+
+def standing_ssh(env: dict | None = None) -> tuple[list[str], list[str], str]:
+    """(ssh argv prefix, scp argv prefix, destination) from MOCK_SSH / MOCK_SSH_PORT / MOCK_SSH_KEY."""
+    env = os.environ if env is None else env
+    dest = env.get("MOCK_SSH", "").strip()
+    if not dest:
+        raise PlanterError("mock-standing needs MOCK_SSH=<user@host> (and MOCK_SSH_PORT, MOCK_SSH_KEY if "
+                           "needed) in the environment: the standing mock's host is not tracked anywhere")
+    base = ["-o", "StrictHostKeyChecking=accept-new", "-o", "BatchMode=yes"]
+    if env.get("MOCK_SSH_KEY"):
+        base += ["-i", env["MOCK_SSH_KEY"]]
+    port = env.get("MOCK_SSH_PORT", "").strip()
+    return (["ssh", *base, *(["-p", port] if port else [])],
+            ["scp", "-q", *base, *(["-P", port] if port else [])], dest)
+
+
+def standing_server_url(public_url: str) -> str:
+    if not public_url.startswith("https://"):
+        raise PlanterError("MOCK_PUBLIC_URL must be the standing mock's https origin "
+                           "(the connector only builds https URLs)")
+    return public_url.rstrip("/")
+
+
+def client_for(alias: str) -> Any:
+    """A pyfsr client for another registry alias (REST only: config, never code)."""
+    import urllib3
+    from pyfsr.config import EnvConfig
+    urllib3.disable_warnings()
+    out = subprocess.run([sys.executable, "-m", "pyfsr.cli", "instances", "env", alias,
+                          "--field", "PYFSR_ENV_FILE"], capture_output=True, text=True)
+    path = out.stdout.strip().strip("'")
+    if out.returncode or not path:
+        raise PlanterError(f"FOR={alias}: the pyfsr registry has no env file for it")
+    return EnvConfig.from_env_file(path, override=True).client(timeout=120)
+
+
+def mock_standing(verb: str, *, env: dict | None = None, runner: Any = subprocess.run,
+                  for_client: Any = None, creds_path: Path | None = None) -> int:
+    """mock-standing-up / -down on the host named by MOCK_SSH (a dedicated mock host,
+    never a FortiSOAR box, so a stable box is not involved). `for_client` is a client for
+    the box whose `mock-snow` config is upserted and health-checked over REST."""
+    env = os.environ if env is None else env
+    ssh, scp, dest = standing_ssh(env)
+    if verb == "mock-standing-down":
+        return runner([*ssh, dest, standing_remove_script()]).returncode
+    url = standing_server_url(env.get("MOCK_PUBLIC_URL", "")) if for_client is not None else None
+    user, password = standing_creds(creds_path)
+    if runner([*ssh, dest, f"mkdir -p {STANDING_DIR}"]).returncode:
+        return 1
+    if runner([*scp, *[str(_HERE / f) for f in STANDING_FILES], f"{dest}:{STANDING_DIR}/"]).returncode:
+        return 1
+    if runner([*ssh, dest, standing_install_script(STANDING_PORT, user, password)]).returncode:
+        print(f"the standing mock did not start; run `journalctl -u {STANDING_UNIT}` on the mock host")
+        return 1
+    if for_client is not None and not refresh_mock_config(for_client, STANDING_PORT, user, password, server_url=url):
+        print(f"the standing mock is up but config {MOCK_CONFIG} is not Available on the FOR box")
+        return 1
+    print("standing mock ServiceNow up" + (f"; config {MOCK_CONFIG} Available on the FOR box" if for_client is not None else "")
+          + f". Credentials: {creds_path or STANDING_CREDS.relative_to(_REPO)}")
+    return 0
+
+
 # --------------------------------------------------------------------- CLI ---
 def _client():
     # No conftest import: it scrubs FSR_* from the environment.
@@ -483,7 +608,8 @@ def _client():
 def main(argv: list[str] | None = None, client: Any = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("verb", choices=["health", "plant", "find", "cleanup", "noise", "mock-up", "mock-down"])
+    ap.add_argument("verb", choices=["health", "plant", "find", "cleanup", "noise", "mock-up", "mock-down",
+                                     "mock-standing-up", "mock-standing-down"])
     ap.add_argument("--scenario", default="snow_incident_needle",
                     help="a scenario, or a set such as `haystack` (every source)")
     ap.add_argument("--config", action="append",
@@ -492,7 +618,16 @@ def main(argv: list[str] | None = None, client: Any = None) -> int:
     ap.add_argument("--token")
     ap.add_argument("--port", type=int, default=18443, help="mock-up: the mock's loopback port on the box")
     ap.add_argument("--state", default=str(DEFAULT_STATE))
+    ap.add_argument("--for", dest="for_box", default=None,
+                    help="mock-standing-up: another box (registry alias, any role) whose mock-snow config "
+                         "is upserted and health-checked over REST; needs MOCK_PUBLIC_URL in the env")
     a = ap.parse_args(argv)
+    if a.verb.startswith("mock-standing-"):
+        try:
+            up = a.verb == "mock-standing-up"
+            return mock_standing(a.verb, for_client=client_for(a.for_box) if up and a.for_box else None)
+        except PlanterError as e:
+            raise SystemExit(str(e))
     if a.verb in ("mock-up", "mock-down"):
         role = None
         if os.environ.get("BOX"):
