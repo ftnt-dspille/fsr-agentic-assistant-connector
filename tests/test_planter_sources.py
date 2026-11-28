@@ -272,7 +272,7 @@ def test_a_stopped_collector_skips_the_source_before_anything_is_raised(edr, tmp
 
 
 def test_the_window_is_wide_because_the_console_is_not_in_utc(edr, tmp_path):
-    from datetime import datetime, timezone
+    from datetime import datetime
     src = FakeEdr()
     _plant_edr(edr, src, tmp_path / "used.json")
     read = next(c for c in src.calls if c[1] == "get_event_list_extended")[2]
