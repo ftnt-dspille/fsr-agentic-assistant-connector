@@ -1,6 +1,8 @@
 """release_scores: the recorded row is derived from live_rows results, and
 carries no box details (P3)."""
 import json
+import sys
+from pathlib import Path
 
 from scripts import release_scores as rs
 
@@ -72,3 +74,78 @@ def test_record_carries_noise_and_sources_and_old_rows_still_load(tmp_path):
     rs.append(rec, p)
     out = rs.table(rs.load(p))
     assert "0.6.5" in out and "0.6.31" in out and "noise" in out
+
+
+# ---- the agent must read the source the needles were planted in --------------------
+from types import SimpleNamespace  # noqa: E402
+
+
+class _Cfgs:
+    """connectors.configurations / set_default_configuration, with a recorded log."""
+
+    def __init__(self, default="dead-demo", names=("dead-demo", "mock-snow")):
+        self.default, self.names, self.log = default, names, []
+        self.connectors = self
+
+    def configurations(self, connector):
+        return [SimpleNamespace(name=n, default=(n == self.default)) for n in self.names]
+
+    def set_default_configuration(self, connector, name=None, **_):
+        self.log.append(("default", connector, name))
+        self.default = name
+
+
+def test_default_config_is_switched_for_the_run_and_restored():
+    c = _Cfgs()
+    with rs.default_config(c, "servicenow", "mock-snow"):
+        assert c.default == "mock-snow"
+    assert c.default == "dead-demo"
+
+
+def test_default_config_is_restored_when_the_run_raises():
+    c = _Cfgs()
+    try:
+        with rs.default_config(c, "servicenow", "mock-snow"):
+            raise RuntimeError("boom")
+    except RuntimeError:
+        pass
+    assert c.default == "dead-demo"
+
+
+def test_default_config_does_nothing_when_already_default_or_unnamed():
+    c = _Cfgs(default="mock-snow")
+    with rs.default_config(c, "servicenow", "mock-snow"):
+        pass
+    with rs.default_config(c, "servicenow", None):
+        pass
+    assert c.log == []
+
+
+def test_the_gate_runs_the_rows_with_the_planted_config_as_default(tmp_path, monkeypatch):
+    """The stored sessions of a 0/3 run showed the agent's run_op on the box's
+    stale default ServiceNow config (401), never on the config the needles were
+    planted in. The gate must flip the default around the rows and restore it."""
+    c = _Cfgs()
+    order = []
+
+    def fake_py(*a):
+        order.append((a[0].split("/")[-1], a[1], c.default))
+        if a[0].endswith("live_rows.py"):
+            Path(a[a.index("--out") + 1]).write_text(json.dumps([_row(1, [True])]))
+        if a[1] == "plant":
+            Path(a[a.index("--state") + 1]).write_text(json.dumps(
+                {"items": [{"source": "servicenow", "label": "needle", "scenario": "snow_incident_needle",
+                            "token": "t", "cleaned": False}]}))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(rs, "_py", fake_py)
+    monkeypatch.setattr(rs, "_client", lambda: c)
+    monkeypatch.setattr(rs, "_box_facts", lambda: ("0.0.1", "m"))
+    monkeypatch.setattr(rs, "_noise", lambda *a: {})
+    monkeypatch.setattr(rs, "SCORES", tmp_path / "s.jsonl")
+    monkeypatch.setattr(sys, "argv", ["release_scores", "--config", "mock-snow", "--scenario", "snow_incident_needle", "--no-record"])
+    assert rs.main() == 0
+    rows_call = next(o for o in order if o[0] == "live_rows.py")
+    assert rows_call[2] == "mock-snow"                         # the rows ran on the planted config
+    assert c.default == "dead-demo"                            # and the box is left as it was
+    assert order[-1][1] == "cleanup"

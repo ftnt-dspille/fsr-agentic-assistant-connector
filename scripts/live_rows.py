@@ -90,6 +90,20 @@ def row_requires(spec: dict) -> list[str]:
     return reqs + list(spec.get("requires") or [])
 
 
+def required_connectors(rows: list[dict]) -> list[str]:
+    """Connector names the rows say they need (`connector:<name>`), de-duplicated.
+    Passed to `harness_caps(verify=...)`: a box can pin an installed, working
+    connector's inventory status to 'Completed', and without a live health check
+    that reads as an unmet requirement and skips a row that could run."""
+    out: list[str] = []
+    for spec in rows:
+        for r in row_requires(spec):
+            kind, _, name = str(r).partition(":")
+            if kind == "connector" and name and name not in out:
+                out.append(name)
+    return out
+
+
 def _said(d: dict) -> str:
     return assistant_text(d)
 
@@ -212,7 +226,8 @@ def main() -> int:
     # and a declared connector may be absent or Disconnected. Either way the row
     # measures nothing: SKIP with the reason, never a FAIL on an incomplete box.
     caps = harness_caps(fsr.client, records=[(r["mount"]["module"], r["mount"]["uuid"])
-                                             for r in rows if r.get("mount")])
+                                             for r in rows if r.get("mount")],
+                        verify=required_connectors(rows))
     results, clean, absent = [], 0, []
     for spec in rows:
         reason = skip_reason(row_requires(spec), caps)

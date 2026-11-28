@@ -284,3 +284,11 @@ def test_the_affected_host_expectation_is_registered():
     assert "host_and_incident" in chat_sweep.EXPECTATIONS
     with __import__("pytest").raises(ValueError):
         chat_sweep.EXPECTATIONS["host_and_incident"][0]({"host": ""})
+
+
+# ---- a connector pinned to 'Completed' must be health-checked before its row is skipped
+def test_required_connectors_are_collected_for_the_live_health_check():
+    rows = [{"requires": ["connector:fortinet-fortisiemv2", "writable"]},
+            {"requires": ["connector:fortinet-fortisiemv2", "connector:fortinet-fortiedrv2"]},
+            {"mount": {"module": "alerts", "uuid": "u"}}]
+    assert LR.required_connectors(rows) == ["fortinet-fortisiemv2", "fortinet-fortiedrv2"]

@@ -26,6 +26,7 @@ to 1. `--show` prints the table without touching a box.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -138,6 +139,46 @@ def _box_facts() -> tuple[str, str]:
     return version, model
 
 
+def _client():
+    from pyfsr.config import EnvConfig
+    return EnvConfig.from_env().client(timeout=120)
+
+
+@contextlib.contextmanager
+def default_config(client, connector: str, name: str | None):
+    """Make `name` the connector's DEFAULT configuration for the run, then put the
+    previous default back (also when the run raises).
+
+    The agent's `run_op` leaves `config` empty and so uses the connector's default.
+    A planted needle lives in the configuration the planter wrote to, so with any
+    other default (a stale, disconnected one) the agent reads a different source,
+    gets `connector_unhealthy`, and every row fails 0/N for a reason that is the
+    gate's, not the product's."""
+    if not name:
+        yield
+        return
+    cfgs = list(client.connectors.configurations(connector))
+    previous = next((c.name for c in cfgs if getattr(c, "default", False)), None)
+    if previous == name:
+        yield
+        return
+    client.connectors.set_default_configuration(connector, name=name)
+    try:
+        yield
+    finally:
+        if previous:
+            client.connectors.set_default_configuration(connector, name=previous)
+
+
+def _planted_defaults(scenario: str, config_args: list[str], sources: list[str]) -> list[tuple[str, str]]:
+    """(connector, config name) for every planted source: the configuration each
+    needle was written to must be the one the agent's run_op falls back to."""
+    from scripts import planter
+    configs = planter.parse_configs(config_args)
+    return [(sc["connector"], configs[sc["source"]]) for sc in planter.resolve_scenarios(scenario)
+            if sc["source"] in sources and configs.get(sc["source"])]
+
+
 def _py(*a: str) -> subprocess.CompletedProcess:
     env = dict(os.environ, FSRPB_DEV="1")
     return subprocess.run([sys.executable, *a], env=env, cwd=ROOT, text=True)
@@ -185,8 +226,11 @@ def main() -> int:
     sources = sorted({i.get("source", "servicenow") for i in planted["items"]})
     noise = _noise(a.scenario, cfg_args, state)
     try:
-        run = _py("scripts/live_rows.py", "--category", CATEGORY, "--runs", str(a.runs),
-                  "--planted-state", str(state), "--out", str(out), "--quiet")
+        with contextlib.ExitStack() as stack:
+            for connector, name in _planted_defaults(a.scenario, a.config, sources):
+                stack.enter_context(default_config(_client(), connector, name))
+            run = _py("scripts/live_rows.py", "--category", CATEGORY, "--runs", str(a.runs),
+                      "--planted-state", str(state), "--out", str(out), "--quiet")
     finally:
         _py("scripts/planter.py", "cleanup", "--state", str(state))
     if not out.exists():
