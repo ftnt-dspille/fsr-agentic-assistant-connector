@@ -486,6 +486,7 @@ def mock_box(verb: str, *, port: int = 18443, ssh: str | None = None, runner: An
 # unattended run. Where it lives comes from the environment, never from tracked code:
 #   MOCK_SSH=<user@host>  MOCK_SSH_PORT=<port>  MOCK_SSH_KEY=<key file, optional>
 #   MOCK_PUBLIC_URL=https://<host>:<port>   (what the FOR box's connector dials)
+#   MOCK_STANDING_PORT=<port, optional>   (the port the mock listens on; default 443)
 STANDING_DIR = "/opt/mock_snow_standing"
 UNIT_DIR = "/etc/systemd/system"
 STANDING_UNIT = "mock-snow-standing"
@@ -580,15 +581,16 @@ def mock_standing(verb: str, *, env: dict | None = None, runner: Any = subproces
     if verb == "mock-standing-down":
         return runner([*ssh, dest, standing_remove_script()]).returncode
     url = standing_server_url(env.get("MOCK_PUBLIC_URL", "")) if for_client is not None else None
+    port = int(env.get("MOCK_STANDING_PORT") or STANDING_PORT)
     user, password = standing_creds(creds_path)
     if runner([*ssh, dest, f"mkdir -p {STANDING_DIR}"]).returncode:
         return 1
     if runner([*scp, *[str(_HERE / f) for f in STANDING_FILES], f"{dest}:{STANDING_DIR}/"]).returncode:
         return 1
-    if runner([*ssh, dest, standing_install_script(STANDING_PORT, user, password)]).returncode:
+    if runner([*ssh, dest, standing_install_script(port, user, password)]).returncode:
         print(f"the standing mock did not start; run `journalctl -u {STANDING_UNIT}` on the mock host")
         return 1
-    if for_client is not None and not refresh_mock_config(for_client, STANDING_PORT, user, password, server_url=url):
+    if for_client is not None and not refresh_mock_config(for_client, port, user, password, server_url=url):
         print(f"the standing mock is up but config {MOCK_CONFIG} is not Available on the FOR box")
         return 1
     print("standing mock ServiceNow up" + (f"; config {MOCK_CONFIG} Available on the FOR box" if for_client is not None else "")

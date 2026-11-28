@@ -459,3 +459,13 @@ def test_the_install_script_writes_a_unit_with_restart_and_a_private_password_fi
     env = work / "env"
     assert env.read_text() == "MOCK_SNOW_PASSWORD=pw-123\n"
     assert stat.S_IMODE(env.stat().st_mode) == 0o600
+
+
+def test_standing_port_comes_from_the_env_when_set(tmp_path):
+    r = _Runner()
+    env = {**ENV, "MOCK_STANDING_PORT": "18444"}
+    assert P.mock_standing("mock-standing-up", env=env, runner=r, creds_path=tmp_path / "c.json") == 0
+    assert "18444" in r.cmds[-1][-1]
+    r2 = _Runner()
+    P.mock_standing("mock-standing-up", env=ENV, runner=r2, creds_path=tmp_path / "c.json")
+    assert "18444" not in r2.cmds[-1][-1] and "443" in r2.cmds[-1][-1]
