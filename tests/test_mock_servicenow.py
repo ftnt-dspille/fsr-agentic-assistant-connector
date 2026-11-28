@@ -298,3 +298,47 @@ def test_find_ticket_passes_on_the_mock_when_the_answer_names_only_the_number(sn
     run = LR.run_row(box, spec, {**tokens, "needle#number": number})
     g = LR.grade(spec, run["said"], run["tools"], run["conv"])
     assert g["ok"], g["answer_checks"]
+
+
+class _Cfg:
+    """connectors.upsert_configuration / healthcheck, recording what was written."""
+
+    def __init__(self, status="Available"):
+        self.upserts, self.status, self.connectors = [], status, self
+
+    def upsert_configuration(self, connector, cfg, *, name, default, **_):
+        self.upserts.append((connector, dict(cfg), name, default))
+
+    def healthcheck(self, connector, *, config=None, **_):
+        from types import SimpleNamespace
+        return SimpleNamespace(status=self.status)
+
+
+def test_mock_up_refreshes_the_mock_snow_config_with_this_starts_credentials(tmp_path, monkeypatch):
+    """Each mock-up mints a new password, so a config made by an earlier start went
+    stale and the next plant failed 'User Not Authenticated'."""
+    monkeypatch.setattr(P, "MOCK_ENV", tmp_path / "scratch" / "mock_snow.env")
+    monkeypatch.setattr(P, "_REPO", tmp_path)
+    c = _Cfg()
+    assert P.mock_box("mock-up", port=18443, ssh="admin@box", runner=_Runner(), role="experimental", client=c) == 0
+    (connector, cfg, name, default), = c.upserts
+    assert (connector, name, default) == ("servicenow", "mock-snow", False)
+    assert cfg["server_url"] == "https://127.0.0.1:18443" and cfg["verify_ssl"] is False
+    env = (tmp_path / "scratch" / "mock_snow.env").read_text()
+    assert f"SNOW_API_PASS={cfg['password']}" in env           # the config and the running mock agree
+
+
+def test_a_second_mock_up_replaces_the_credentials_in_the_config(tmp_path, monkeypatch):
+    monkeypatch.setattr(P, "MOCK_ENV", tmp_path / "scratch" / "mock_snow.env")
+    monkeypatch.setattr(P, "_REPO", tmp_path)
+    c = _Cfg()
+    for _ in range(2):
+        P.mock_box("mock-up", ssh="admin@box", runner=_Runner(), role="experimental", client=c)
+    assert c.upserts[0][1]["password"] != c.upserts[1][1]["password"] and len(c.upserts) == 2
+
+
+def test_mock_up_fails_when_the_refreshed_config_is_not_available(tmp_path, monkeypatch):
+    monkeypatch.setattr(P, "MOCK_ENV", tmp_path / "scratch" / "mock_snow.env")
+    monkeypatch.setattr(P, "_REPO", tmp_path)
+    assert P.mock_box("mock-up", ssh="admin@box", runner=_Runner(), role="experimental",
+                      client=_Cfg(status="Disconnected")) == 1

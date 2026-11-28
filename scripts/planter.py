@@ -422,8 +422,26 @@ def mock_env_text(port: int, user: str, password: str) -> str:
             f"SNOW_VERIFY_SSL=false\nSNOW_AUTH_TYPE=Basic Authentication\n")
 
 
+MOCK_CONFIG = "mock-snow"
+
+
+def refresh_mock_config(client: Any, port: int, user: str, password: str) -> bool:
+    """Upsert the `mock-snow` ServiceNow config with THIS start's credentials, then
+    health-check it. Every mock-up mints a new password, so a config made earlier
+    goes stale ("User Not Authenticated" at the next plant); doing it here keeps
+    the config and the running mock in step. Not made the default: release-scores
+    flips the default for its own run."""
+    cfg = {"server_url": f"https://127.0.0.1:{port}", "username": user, "password": password,
+           "verify_ssl": False, "authentication_type": "Basic Authentication"}
+    client.connectors.upsert_configuration(CONNECTOR, cfg, name=MOCK_CONFIG, default=False)
+    hc = client.connectors.healthcheck(CONNECTOR, config=MOCK_CONFIG)
+    status = getattr(hc, "status", None)
+    print(f">> config {MOCK_CONFIG}: healthcheck {status!r}")
+    return str(status).lower() in ("available", "connected", "true")
+
+
 def mock_box(verb: str, *, port: int = 18443, ssh: str | None = None, runner: Any = subprocess.run,
-             role: str | None = None) -> int:
+             role: str | None = None, client: Any = None) -> int:
     """mock-up / mock-down on the box named by $BOX_SSH (an EXPERIMENTAL box
     only: a stable box takes code through `make stable`, never from here)."""
     ssh = ssh or os.environ.get("BOX_SSH", "")
@@ -444,8 +462,11 @@ def mock_box(verb: str, *, port: int = 18443, ssh: str | None = None, runner: An
         return 1
     MOCK_ENV.parent.mkdir(parents=True, exist_ok=True)
     MOCK_ENV.write_text(mock_env_text(port, user, password))
-    print(f"mock ServiceNow up on the box (loopback, TLS). Config values: {MOCK_ENV.relative_to(_REPO)}\n"
-          f"  envrun {MOCK_ENV.relative_to(_REPO)} -- make configure BOX=<alias> WHAT=servicenow ARGS='--name mock-snow'")
+    if client is not None and not refresh_mock_config(client, port, user, password):
+        print(f"the mock is up but config {MOCK_CONFIG} is not Available; see ~/{MOCK_DIR}/mock_snow.log on the box")
+        return 1
+    print(f"mock ServiceNow up on the box (loopback, TLS); config {MOCK_CONFIG} refreshed. "
+          f"Values for another config: {MOCK_ENV.relative_to(_REPO)}")
     return 0
 
 
@@ -477,7 +498,8 @@ def main(argv: list[str] | None = None, client: Any = None) -> int:
             role = subprocess.run(["bash", str(_REPO / "scripts" / "box.sh"), "--role", os.environ["BOX"]],
                                   capture_output=True, text=True).stdout.strip() or None
         try:
-            return mock_box(a.verb, port=a.port, role=role)
+            return mock_box(a.verb, port=a.port, role=role,
+                            client=_client() if a.verb == "mock-up" else None)
         except PlanterError as e:
             raise SystemExit(str(e))
     client = client or _client()
