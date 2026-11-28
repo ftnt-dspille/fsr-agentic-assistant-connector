@@ -5,17 +5,21 @@
  "why": [
   "One EDR event the agent should find. Raised by the benign host-side alert",
   "generator on the lab endpoint, run through the box's ssh connector configuration",
-  "(generator.via = connector; no command in the environment). Confirm the",
-  "collector is online by last sync before planting.",
-  "Read back with the same connector and operation the agent's EDR lookup",
-  "uses (v1 get_event_list_extended by device and last-seen window; the v2",
-  "connector is NOT what the agent calls). The generator cannot carry a",
-  "per-run token, so the item is the event id that appears after the run",
-  "(readback.match = new) and the row identifies it by that id. An EDR event",
-  "cannot be deleted: cleanup leaves it, and the next run's baseline excludes it.",
-  "No distractor events: the host's existing events are the noise, counted by",
-  "the noise query. The event id key and the generator's event names are",
-  "confirmed by the first live run."
+  "(generator.via = connector; no command in the environment).",
+  "FortiEDR aggregates events per process + rule + destination + device, so a",
+  "repeated destination only bumps lastSeen on the old event. Each run therefore",
+  "exfils to a destination from generator.destinations never used before (the used",
+  "list is a gitignored file); that destination is the item's token, the event",
+  "listing it in `destinations` is the item, and its eventId is the item's number.",
+  "Only a new address was verified to make a new event, so the port stays fixed.",
+  "Read back with the connector and operation the agent's EDR lookup uses (v1",
+  "get_event_list_extended by device and last-seen window). The console's times are",
+  "six hours behind UTC, so the window is wide (window_hours) and the match is by",
+  "destination, not by time. precheck skips the source when the collector is not",
+  "Running. Policies are in simulation mode, so events log as SimulationBlock. An",
+  "EDR event cannot be deleted: cleanup leaves it. No distractor events: the host's",
+  "other events are the noise, counted by the noise query. The event id key and the",
+  "collector state values are confirmed by the first live run."
  ],
  "generator": {
   "via": "connector",
@@ -23,8 +27,23 @@
   "config": "edr-ubuntu-120",
   "operation": "run_remote_command",
   "params": {
-   "cmd": "sudo -u admin bash /home/admin/edr_lab.sh {event}"
-  }
+   "cmd": "sudo -u admin env EDR_EXFIL_DST={dst} EDR_EXFIL_PORT={port} bash /home/admin/edr_lab.sh {event}"
+  },
+  "destinations": [
+   "9.9.9.9",
+   "149.112.112.112",
+   "1.1.1.1",
+   "1.0.0.1",
+   "8.8.8.8",
+   "8.8.4.4",
+   "208.67.222.222",
+   "208.67.220.220",
+   "94.140.14.14",
+   "94.140.15.15",
+   "185.228.168.9",
+   "185.228.169.9"
+  ],
+  "port": 80
  },
  "readback": {
   "operation": "get_event_list_extended",
@@ -33,7 +52,7 @@
    "lastSeenFrom": "{since}",
    "lastSeenTo": "{now}"
   },
-  "match": "new",
+  "window_hours": 12,
   "wait_secs": 300,
   "poll_secs": 20
  },
@@ -42,7 +61,8 @@
   "params": {
    "lastSeenFrom": "{since}",
    "lastSeenTo": "{now}"
-  }
+  },
+  "window_hours": 12
  },
  "items": [
   {
@@ -52,5 +72,16 @@
    "event": "exfil",
    "count": 1
   }
- ]
+ ],
+ "precheck": {
+  "operation": "get_collector_list",
+  "params": {
+   "itemsPerPage": 100
+  },
+  "name_field": "name",
+  "state_field": "state",
+  "ok": [
+   "Running"
+  ]
+ }
 }

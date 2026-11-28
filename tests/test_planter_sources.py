@@ -182,18 +182,20 @@ def test_parse_configs_keeps_the_old_single_servicenow_form():
     assert P.parse_configs(["fortisiem=a", "fortiedr=b"]) == {"fortisiem": "a", "fortiedr": "b"}
 
 
-# ---- FortiEDR: the connector the agent's own lookup uses, a generator that cannot carry a token ----
+# ---- FortiEDR: the connector the agent's own lookup uses; a generator that cannot carry a token ----
 @pytest.fixture
 def edr():
     return P.load_scenario("edr_event_needle")
 
 
 class FakeEdr:
-    """ssh connector + FortiEDR v1 event list. The generator raises one new event."""
+    """ssh connector + FortiEDR v1. FortiEDR aggregates per process+rule+destination+
+    device: a run to a destination seen before only bumps lastSeen (no new event)."""
 
-    def __init__(self, existing=("e1", "e2"), ssh_configs=("edr-ubuntu-120",)):
-        self.events = [{"eventId": e, "device": "ubuntu"} for e in existing]
+    def __init__(self, ssh_configs=("edr-ubuntu-120",), collector_state="Running", agent=True):
+        self.events = [{"eventId": "old1", "device": "ubuntu", "destinations": ["203.0.113.50"]}]
         self.ssh_configs, self.calls, self.connectors = ssh_configs, [], self
+        self.collector_state, self.n = collector_state, 1
 
     def configurations(self, connector):
         return [SimpleNamespace(name=n) for n in (self.ssh_configs if connector == "ssh" else ())]
@@ -202,13 +204,24 @@ class FakeEdr:
         self.calls.append((connector, op, dict(params or {})))
         ok = lambda d: SimpleNamespace(ok=True, data=d, message="")  # noqa: E731
         if (connector, op) == ("ssh", "run_remote_command"):
-            self.runs = getattr(self, "runs", 0) + 1
-            self.events.append({"eventId": "e3-new" if self.runs == 1 else f"e3-new-{self.runs}", "device": "ubuntu"})
+            dst = params["cmd"].split("EDR_EXFIL_DST=")[1].split()[0]
+            hit = next((e for e in self.events if dst in e["destinations"]), None)
+            if hit is None:                         # a NEW destination makes a new event
+                self.n += 1
+                self.events.append({"eventId": f"new{self.n}", "device": "ubuntu", "destinations": [dst]})
             return ok({"exit_code": 0})
+        if (connector, op) == ("fortinet-fortiedr", "get_collector_list"):
+            return ok({"collectors": [{"name": "ubuntu", "state": self.collector_state},
+                                      {"name": "other", "state": "Running"}]})
         if (connector, op) == ("fortinet-fortiedr", "get_event_list_extended"):
-            rows = [e for e in self.events if e["device"] == params.get("device", e["device"])]
-            return ok({"events": rows})
+            return ok({"events": [e for e in self.events if e["device"] == params.get("device", e["device"])]})
         return SimpleNamespace(ok=False, data=None, message=f"no such op {op}")
+
+
+def _plant_edr(edr, src, used, state=None):
+    state = state if state is not None else {"items": []}
+    made = P.plant_haystack(src, [edr], {"fortiedr": "edr-cfg"}, state, env={}, sleep=lambda s: None, used_path=used)
+    return state, made
 
 
 def test_edr_scenario_targets_the_connector_the_agents_lookup_calls(edr):
@@ -221,36 +234,62 @@ def test_edr_scenario_targets_the_connector_the_agents_lookup_calls(edr):
     assert "fortiedrv2" not in json.dumps(edr) + json.dumps(row)
 
 
-def test_edr_plant_runs_the_named_event_through_the_ssh_connector_and_finds_the_new_event(edr):
-    src, state = FakeEdr(), {"items": []}
-    made = P.plant_haystack(src, [edr], {"fortiedr": "edr-cfg"}, state, env={}, sleep=lambda s: None)
-    (needle,) = made
+def test_each_run_exfils_to_a_new_destination_and_the_event_is_matched_by_it(edr, tmp_path):
+    src, used = FakeEdr(), tmp_path / "used.json"
+    state, (needle,) = _plant_edr(edr, src, used)
     ssh = [c for c in src.calls if c[0] == "ssh"]
-    assert ssh == [("ssh", "run_remote_command", {"cmd": "sudo -u admin bash /home/admin/edr_lab.sh exfil"})]
-    assert needle["ids"] == ["e3-new"] and needle["number"] == "e3-new"          # only the NEW event
-    assert P.numbers_for(state, "edr_event_needle") == {"needle#number": "e3-new"}
-    reads = [c for c in src.calls if c[1] == "get_event_list_extended"]
-    assert reads[0][2]["device"] == "ubuntu" and reads[0][2]["lastSeenFrom"].endswith(".000Z")
+    dst = needle["token"]
+    assert dst in edr["generator"]["destinations"]
+    assert ssh == [("ssh", "run_remote_command", {
+        "cmd": f"sudo -u admin env EDR_EXFIL_DST={dst} EDR_EXFIL_PORT=80 bash /home/admin/edr_lab.sh exfil"})]
+    assert needle["ids"] == ["new2"] and needle["number"] == "new2" and needle["destination"] == f"{dst}:80"
+    assert P.numbers_for(state, "edr_event_needle") == {"needle#number": "new2"}
 
 
-def test_edr_cleanup_leaves_the_event_and_does_not_fail_on_it(edr):
-    src, state = FakeEdr(), {"items": []}
-    P.plant_haystack(src, [edr], {"fortiedr": "edr-cfg"}, state, env={}, sleep=lambda s: None)
+def test_a_repeated_destination_would_make_no_new_event_so_it_is_never_reused(edr, tmp_path):
+    """FortiEDR only bumps lastSeen for a destination seen before; the old planter ran
+    the same generator args every time and could never see a second event."""
+    src, used = FakeEdr(), tmp_path / "used.json"
+    _, (first,) = _plant_edr(edr, src, used)
+    _, (second,) = _plant_edr(edr, src, used)
+    assert first["token"] != second["token"] and second["ids"] and second["ids"] != first["ids"]
+
+
+def test_an_exhausted_destination_pool_skips_the_source_and_says_so(edr, tmp_path):
+    used = tmp_path / "used.json"
+    used.write_text(json.dumps(edr["generator"]["destinations"]))
+    src = FakeEdr()
+    state, made = _plant_edr(edr, src, used)
+    assert made == [] and "pool" in state["skipped"][0]["why"]
+    assert not any(c[0] == "ssh" for c in src.calls)
+
+
+def test_a_stopped_collector_skips_the_source_before_anything_is_raised(edr, tmp_path):
+    src = FakeEdr(collector_state="Disabled")
+    state, made = _plant_edr(edr, src, tmp_path / "used.json")
+    assert made == [] and "Disabled" in state["skipped"][0]["why"]
+    assert not any(c[0] == "ssh" for c in src.calls)
+
+
+def test_the_window_is_wide_because_the_console_is_not_in_utc(edr, tmp_path):
+    from datetime import datetime, timezone
+    src = FakeEdr()
+    _plant_edr(edr, src, tmp_path / "used.json")
+    read = next(c for c in src.calls if c[1] == "get_event_list_extended")[2]
+    fmt = "%Y-%m-%dT%H:%M:%S.000Z"
+    span = datetime.strptime(read["lastSeenTo"], fmt) - datetime.strptime(read["lastSeenFrom"], fmt)
+    assert span.total_seconds() >= 8 * 3600
+
+
+def test_edr_cleanup_leaves_the_event_and_does_not_fail_on_it(edr, tmp_path):
+    src = FakeEdr()
+    state, _ = _plant_edr(edr, src, tmp_path / "used.json")
     done = P.cleanup(src, state)
     assert len(done) == 1 and state["items"][0]["cleaned"]
 
 
-def test_edr_without_the_ssh_config_is_skipped_not_failed(edr):
-    src, state = FakeEdr(ssh_configs=()), {"items": []}
-    made = P.plant_haystack(src, [edr], {"fortiedr": "edr-cfg"}, state, env={}, sleep=lambda s: None)
+def test_edr_without_the_ssh_config_is_skipped_not_failed(edr, tmp_path):
+    src = FakeEdr(ssh_configs=())
+    state, made = _plant_edr(edr, src, tmp_path / "used.json")
     assert made == [] and "edr-ubuntu-120" in state["skipped"][0]["why"]
     assert not any(c[0] == "ssh" and c[1] == "run_remote_command" for c in src.calls)
-
-
-def test_a_second_run_does_not_count_the_first_runs_event(edr):
-    src = FakeEdr()
-    first, second = {"items": []}, {"items": []}
-    P.plant_haystack(src, [edr], {"fortiedr": "edr-cfg"}, first, env={}, sleep=lambda s: None)
-    P.plant_haystack(src, [edr], {"fortiedr": "edr-cfg"}, second, env={}, sleep=lambda s: None)
-    assert "e3-new" in second["items"][0]["baseline"]
-    assert second["items"][0]["ids"] == ["e3-new-2"]                  # only this run's event

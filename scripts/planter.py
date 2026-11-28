@@ -351,7 +351,8 @@ def parse_configs(values: list[str] | None) -> dict[str, str]:
 
 
 def plant_haystack(client: Any, scenarios: list[dict], configs: dict[str, str], state: dict, *,
-                   env: dict | None = None, runner: Any = subprocess.run, sleep: Any = None) -> list[dict]:
+                   env: dict | None = None, runner: Any = subprocess.run, sleep: Any = None,
+                   used_path: Any = PS.USED_DESTINATIONS) -> list[dict]:
     """Plant every scenario whose source has a config (and, for a generated
     source, a generator command). A source that cannot be planted is SKIPPED
     and recorded in `state["skipped"]` with the reason: a skip is never a pass.
@@ -372,7 +373,7 @@ def plant_haystack(client: Any, scenarios: list[dict], configs: dict[str, str], 
             continue
         try:
             entries = PS.plant(client, sc, cfg, state, env=env, token_fn=new_token,
-                               runner=runner, save=save_state_hook)
+                               runner=runner, save=save_state_hook, used_path=used_path)
         except PS.GeneratorUnavailable as e:
             state["skipped"].append({"source": src, "why": str(e)})
             continue
