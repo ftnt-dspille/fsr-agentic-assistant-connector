@@ -592,7 +592,7 @@ provision: ## Provision an EXPERIMENTAL box with the Agentic Assistant from a pa
 box-prep: ## Converge an EXPERIMENTAL box to the required connector set (scripts/config_soar_demo.py REQUIRED): only what is missing, from the .env.<connector> cred files; a missing cred file is SKIPPED. BOX=<alias>; ARGS=--dry-run to look
 	@$(with_env); $(PY) "$(REPO)/scripts/config_soar_demo.py" --required $(ARGS)
 
-plant: ## Plant/find/clean up needles in an external source (ServiceNow) for live graded rows. VERB=health|plant|find|cleanup; plant needs CONFIG=<ServiceNow config name> (run VERB=health first); SCENARIO= (default snow_incident_needle) TOKEN= for find. Writes only to the lab ServiceNow, never FortiSOAR
+plant: ## Plant/find/clean up needles in an external source (ServiceNow) for live graded rows. VERB=health|plant|find|cleanup|noise|mock-up|mock-down (mock-up: a mock ServiceNow on an experimental BOX, scripts/mock_servicenow.py); plant needs CONFIG=<ServiceNow config name> (run VERB=health first); SCENARIO= (default snow_incident_needle) TOKEN= for find. Writes only to the lab ServiceNow, never FortiSOAR
 	@$(with_env); $(PY) "$(REPO)/scripts/planter.py" $(or $(VERB),health) \
 	  $(if $(SCENARIO),--scenario "$(SCENARIO)",) $(if $(CONFIG),--config "$(CONFIG)",) $(if $(TOKEN),--token "$(TOKEN)",) $(ARGS)
 

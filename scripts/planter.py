@@ -19,6 +19,10 @@ Verbs:
   find     search the source for the token(s) through the connector (open
            records only: `active=true`).
   cleanup  remove exactly what the state file lists, then confirm find is empty.
+  mock-up / mock-down   start / stop scripts/mock_servicenow.py on an EXPERIMENTAL
+           box (loopback, TLS) for runs when no real instance is reachable; mock-up
+           writes scratch/mock_snow.env with the values for `make configure
+           WHAT=servicenow` (server_url is the box's own loopback).
 
 Cleanup: the connector exposes a delete only for the security-incident table
 (`delete_SIR`, hard-wired to it). Any other table is CLOSED instead
@@ -49,7 +53,9 @@ SCENARIO_DIR = _HERE / "planted"
 DEFAULT_STATE = _REPO / "scratch" / "planted_state.json"
 CONNECTOR = "servicenow"
 SIR_TABLE = "sn_si_incident"
-CLOSED_STATE = "7"
+# An int: the connector maps a NON-int `state` through its state_mapping.conf by
+# NAME ("Closed"), so the string "7" is a KeyError there (seen on connector 3.7.0).
+CLOSED_STATE = 7
 TEST_LABEL = "NEEDLE-TEST"
 CLOSE_CODES = ("Resolved by caller", "Solved (Permanently)", "Solved (Work Around)")
 
@@ -360,6 +366,62 @@ def haystack_noise(client: Any, scenarios: list[dict], configs: dict[str, str], 
     return out
 
 
+# ------------------------------------------------------------ mock ServiceNow ---
+MOCK_DIR = "mock_snow"          # under the box user's home
+MOCK_FILES = ("mock_servicenow.py", "mock_servicenow_incident.json")
+MOCK_ENV = _REPO / "scratch" / "mock_snow.env"
+
+
+def mock_up_script(port: int, user: str, password: str) -> str:
+    """The remote shell that (re)starts the mock on the box, loopback only, TLS
+    with a throwaway self-signed cert (the connector only builds https URLs)."""
+    return (f"set -e; cd ~/{MOCK_DIR}; "
+            f"[ -f mock_snow.pid ] && kill $(cat mock_snow.pid) 2>/dev/null || true; "
+            f"[ -f mock_snow.crt ] || openssl req -x509 -newkey rsa:2048 -nodes -keyout mock_snow.key "
+            f"-out mock_snow.crt -days 30 -subj /CN=localhost >/dev/null 2>&1; "
+            f"MOCK_SNOW_PASSWORD='{password}' nohup python3 mock_servicenow.py --host 127.0.0.1 --port {port} "
+            f"--tls --user '{user}' >mock_snow.log 2>&1 & echo $! > mock_snow.pid; sleep 1; "
+            f"kill -0 $(cat mock_snow.pid)")
+
+
+def mock_down_script() -> str:
+    return f"cd ~/{MOCK_DIR} 2>/dev/null && [ -f mock_snow.pid ] && kill $(cat mock_snow.pid); rm -rf ~/{MOCK_DIR}; true"
+
+
+def mock_env_text(port: int, user: str, password: str) -> str:
+    """The env that points `make configure WHAT=servicenow` at the mock (the
+    connector runs ON the box, so the loopback URL is the box's own)."""
+    return (f"SNOW_URL=https://127.0.0.1:{port}\nSNOW_API_USER={user}\nSNOW_API_PASS={password}\n"
+            f"SNOW_VERIFY_SSL=false\nSNOW_AUTH_TYPE=Basic Authentication\n")
+
+
+def mock_box(verb: str, *, port: int = 18443, ssh: str | None = None, runner: Any = subprocess.run,
+             role: str | None = None) -> int:
+    """mock-up / mock-down on the box named by $BOX_SSH (an EXPERIMENTAL box
+    only: a stable box takes code through `make stable`, never from here)."""
+    ssh = ssh or os.environ.get("BOX_SSH", "")
+    if not ssh:
+        raise PlanterError("mock needs BOX=<alias> with an ssh profile")
+    if role is not None and role != "experimental":
+        raise PlanterError(f"refusing: this box's role is {role!r}; the mock goes on an experimental box only")
+    if verb == "mock-down":
+        return runner(["ssh", ssh, mock_down_script()]).returncode
+    user, password = "mock-user", secrets.token_urlsafe(12)
+    here = _HERE
+    if runner(["ssh", ssh, f"mkdir -p ~/{MOCK_DIR}"]).returncode:
+        return 1
+    if runner(["scp", "-q", *[str(here / f) for f in MOCK_FILES], f"{ssh}:{MOCK_DIR}/"]).returncode:
+        return 1
+    if runner(["ssh", ssh, mock_up_script(port, user, password)]).returncode:
+        print("the mock did not start; see ~/mock_snow/mock_snow.log on the box")
+        return 1
+    MOCK_ENV.parent.mkdir(parents=True, exist_ok=True)
+    MOCK_ENV.write_text(mock_env_text(port, user, password))
+    print(f"mock ServiceNow up on the box (loopback, TLS). Config values: {MOCK_ENV.relative_to(_REPO)}\n"
+          f"  envrun {MOCK_ENV.relative_to(_REPO)} -- make configure BOX=<alias> WHAT=servicenow ARGS='--name mock-snow'")
+    return 0
+
+
 # --------------------------------------------------------------------- CLI ---
 def _client():
     # No conftest import: it scrubs FSR_* from the environment.
@@ -372,15 +434,25 @@ def _client():
 def main(argv: list[str] | None = None, client: Any = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("verb", choices=["health", "plant", "find", "cleanup", "noise"])
+    ap.add_argument("verb", choices=["health", "plant", "find", "cleanup", "noise", "mock-up", "mock-down"])
     ap.add_argument("--scenario", default="snow_incident_needle",
                     help="a scenario, or a set such as `haystack` (every source)")
     ap.add_argument("--config", action="append",
                     help="ServiceNow config name, or SOURCE=NAME for another source; repeat "
                          "(required for plant; find/cleanup default to the state file's)")
     ap.add_argument("--token")
+    ap.add_argument("--port", type=int, default=18443, help="mock-up: the mock's loopback port on the box")
     ap.add_argument("--state", default=str(DEFAULT_STATE))
     a = ap.parse_args(argv)
+    if a.verb in ("mock-up", "mock-down"):
+        role = None
+        if os.environ.get("BOX"):
+            role = subprocess.run(["bash", str(_REPO / "scripts" / "box.sh"), "--role", os.environ["BOX"]],
+                                  capture_output=True, text=True).stdout.strip() or None
+        try:
+            return mock_box(a.verb, port=a.port, role=role)
+        except PlanterError as e:
+            raise SystemExit(str(e))
     client = client or _client()
 
     if a.verb == "health":
