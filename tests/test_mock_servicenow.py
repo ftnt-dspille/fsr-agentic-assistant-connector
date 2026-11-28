@@ -262,7 +262,8 @@ def test_mock_up_copies_the_files_starts_it_and_writes_the_config_env(tmp_path, 
     assert "SNOW_API_PASS=" in env and "SNOW_API_PASS=\n" not in env
 
 
-def test_mock_up_refuses_a_stable_box_and_a_box_without_ssh():
+def test_mock_up_refuses_a_stable_box_and_a_box_without_ssh(monkeypatch):
+    monkeypatch.delenv("BOX_SSH", raising=False)
     r = _Runner()
     with pytest.raises(P.PlanterError, match="experimental"):
         P.mock_box("mock-up", ssh="admin@box", runner=r, role="stable")
