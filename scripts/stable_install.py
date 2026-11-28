@@ -113,12 +113,28 @@ def retry_transient(fn, what: str, window: float | None = None):
             delay = min(delay * 2, RETRY_MAX_DELAY)
 
 
+# Builds a new client (set by main). Live: after an import a long-lived client kept failing a
+# read for the whole 20-minute window while a fresh process read it at once, twice; so after
+# FRESH_AFTER transient failures each retry also gets a newly built client.
+_fresh_client = None
+FRESH_AFTER = 3
+
+
 def retrying(what: str):
-    """Decorator for an idempotent box step that retries on transient errors."""
+    """Decorator for an idempotent box step (client first) that retries on transient errors."""
     def deco(f):
         @wraps(f)
         def wrapper(*a, **kw):
-            return retry_transient(lambda: f(*a, **kw), what)
+            n = {"tries": 0}
+
+            def call():
+                n["tries"] += 1
+                if n["tries"] > FRESH_AFTER and _fresh_client is not None and a:
+                    out = f(_fresh_client(), *a[1:], **kw)
+                    _say(f"retry     : {what}: a fresh client succeeded after {n['tries'] - 1} failures")
+                    return out
+                return f(*a, **kw)
+            return retry_transient(call, what)
         return wrapper
     return deco
 
@@ -446,6 +462,8 @@ def main(argv: list[str] | None = None) -> int:
         # Preflight: every artifact against the box BEFORE anything is built or uploaded, all conflicts at once.
         from pyfsr import FortiSOAR  # the box is reached through the registry env file only
         client = FortiSOAR.from_env_file(os.environ["BOX_ENV"])
+        global _fresh_client
+        _fresh_client = lambda: FortiSOAR.from_env_file(os.environ["BOX_ENV"])
         rec = record_path(out, box)
         state = json.loads(rec.read_text()) if rec.is_file() else {}
         actions, conflicts = plan_conflicts(client, state, content, expect)

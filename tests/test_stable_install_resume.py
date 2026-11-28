@@ -177,3 +177,30 @@ def test_the_retry_log_shows_elapsed_time_so_a_human_sees_it_is_not_hung(capsys)
     si.default_config_name(c, "conn")
     out = capsys.readouterr().out
     assert "try 2," in out and "s of 1200s used" in out
+
+
+class _StuckClient:
+    """A long-lived client whose reads keep failing after the import."""
+    def __init__(self):
+        self.connectors = NS(list_configurations=self._fail)
+
+    def _fail(self, connector):
+        raise api_error()
+
+
+class _FreshClient:
+    def __init__(self):
+        self.connectors = NS(list_configurations=lambda connector: [NS(name="haiku", default=True)])
+
+
+def test_a_stuck_client_is_replaced_by_a_fresh_one_after_a_few_failures(monkeypatch):
+    built = []
+    monkeypatch.setattr(si, "_fresh_client", lambda: built.append(1) or _FreshClient())
+    assert si.default_config_name(_StuckClient(), CONN) == "haiku"
+    assert len(built) == 1
+
+
+def test_without_a_factory_the_stuck_client_keeps_retrying_until_the_window(monkeypatch):
+    monkeypatch.setattr(si, "_fresh_client", None)
+    with pytest.raises(SystemExit, match="still failing"):
+        si.default_config_name(_StuckClient(), CONN)
