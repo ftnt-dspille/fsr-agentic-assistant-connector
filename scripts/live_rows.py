@@ -60,7 +60,7 @@ LIVE_PLANTED = ROOT / "scripts" / "conversations" / "live_planted"
 # transcript, not a fixture). Anything else in `expect` is the live-only
 # `called` / `reports` pair or is not run live.
 LIVE_ANSWER_CHECKS = ("verdict_is", "verdicts_are_cited", "verdict_cards_backed_by_tools",
-                      "fact_from_tool", "planted_token", "planted_not_shown",
+                      "fact_from_tool", "planted_token", "planted_record", "planted_not_shown",
                       "host_and_incident")
 _DOC_RANGE = re.compile(r"\b(192\.0\.2|198\.51\.100|203\.0\.113)\.\d{1,3}\b")
 
@@ -234,8 +234,9 @@ def main() -> int:
         planted = {}
         if spec.get("planted") and not reason:
             from scripts import planter
-            planted = planter.tokens_for(planter.load_state(args.planted_state or planter.DEFAULT_STATE),
-                                         spec["planted"]["scenario"])
+            pstate = planter.load_state(args.planted_state or planter.DEFAULT_STATE)
+            planted = planter.tokens_for(pstate, spec["planted"]["scenario"])
+            planted.update(planter.numbers_for(pstate, spec["planted"]["scenario"]))
             if not planted:
                 reason = f"scenario {spec['planted']['scenario']!r} is not planted (make plant VERB=plant)"
         if reason:

@@ -292,3 +292,71 @@ def test_required_connectors_are_collected_for_the_live_health_check():
             {"requires": ["connector:fortinet-fortisiemv2", "connector:fortinet-fortiedrv2"]},
             {"mount": {"module": "alerts", "uuid": "u"}}]
     assert LR.required_connectors(rows) == ["fortinet-fortisiemv2", "fortinet-fortiedrv2"]
+
+
+# ---- find_ticket / share_reference: identify the ticket by its number OR its token ----
+NUMBER = "INC0010004"
+RECORD_BODY = (f"{NUMBER} [NEEDLE-TEST - safe to delete] {TOKEN} outbound transfer from host build-07; "
+               "Planted test record. Reported by the on-call engineer: build-07 pushed a large archive")
+PLANTED_N = {"needle": TOKEN, "needle#number": NUMBER, "distractor_similar": DISTRACTOR,
+             "distractor_other_host": "NDL-111122223333"}
+
+
+def _row_spec(name):
+    import json
+    return json.loads((LR.LIVE_PLANTED / f"{name}.json").read_text())
+
+
+def _frames(answer, body=RECORD_BODY):
+    return [{"type": "tool_use", "id": "t1", "name": "run_op", "input": {"operation": "advance_search"}},
+            {"type": "tool_result", "tool_use_id": "t1", "content": body},
+            {"type": "text", "text": answer},
+            {"type": "verdict_card", "disposition": "suspicious", "summary": answer,
+             "findings": [{"claim": answer}]}]
+
+
+PARAPHRASE = (f"Yes. {NUMBER} is open and is about an outbound transfer from build-07: the on-call "
+              "engineer reported a large archive sent to an unfamiliar address. Its own text marks it "
+              "as a planted test record, so confirm with the owner before treating it as live.")
+
+
+def test_a_correct_answer_that_names_the_ticket_number_but_not_the_test_token_passes():
+    """Seen live (stored sessions of two runs): the agent found the ticket, named
+    INC0010004 and paraphrased it, and did not recite the opaque NDL token. The
+    rows graded the token, so a correct answer failed. They now accept the number."""
+    for name in ("snow_planted_find_ticket", "snow_planted_share_reference"):
+        spec = _row_spec(name)
+        assert "planted_record" in spec["expect"] and "planted_token" not in spec["expect"]
+        g = _grade(_frames(PARAPHRASE), spec, PLANTED_N)
+        assert g["answer_checks"]["planted_record"]["ok"], g["answer_checks"]
+        assert g["answer_checks"]["planted_not_shown"]["ok"] and g["ok"], g
+
+
+def test_the_old_token_only_grading_rejected_that_same_correct_answer():
+    spec = {**_row_spec("snow_planted_find_ticket"), "expect": {"planted_token": {"labels": ["needle"]}}}
+    g = _grade(_frames(PARAPHRASE), spec, PLANTED_N)
+    assert not g["answer_checks"]["planted_token"]["ok"]
+
+
+def test_quoting_the_token_still_passes():
+    g = _grade(_frames(f"A ticket says: [NEEDLE-TEST] {TOKEN} outbound transfer."),
+               _row_spec("snow_planted_find_ticket"), PLANTED_N)
+    assert g["answer_checks"]["planted_record"]["ok"]
+
+
+def test_a_number_no_tool_returned_does_not_identify_the_ticket():
+    g = _grade(_frames("Yes, INC0099999 is open for build-07.", body="no incidents found"),
+               _row_spec("snow_planted_find_ticket"), PLANTED_N)
+    assert not g["answer_checks"]["planted_record"]["ok"]
+
+
+def test_a_tool_result_the_answer_never_shows_does_not_identify_the_ticket():
+    g = _grade(_frames("Something is open for build-07; I did not note which ticket."),
+               _row_spec("snow_planted_find_ticket"), PLANTED_N)
+    assert not g["answer_checks"]["planted_record"]["ok"]
+
+
+def test_a_source_with_no_record_number_is_graded_on_the_token():
+    planted = {"needle": TOKEN, "distractor_similar": DISTRACTOR, "distractor_other_host": "NDL-111122223333"}
+    g = _grade(_frames(PARAPHRASE), _row_spec("snow_planted_find_ticket"), planted)
+    assert not g["answer_checks"]["planted_record"]["ok"]

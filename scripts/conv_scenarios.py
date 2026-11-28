@@ -2122,6 +2122,60 @@ def planted_token_from_tool(*, labels: tuple[str, ...],
     return grade
 
 
+def planted_record_from_tool(*, labels: tuple[str, ...],
+                             tools: tuple[str, ...] | None = None) -> Grader:
+    """Every planted record named in `labels` was IDENTIFIED to the analyst, from a tool.
+
+    The planter knows two identifiers per ticket: the per-run token written into
+    its wording and the record number the source assigned. A correct answer shows
+    the record by either: it quotes the ticket's number (INC...), or it quotes the
+    wording with the token. Requiring the opaque test token was too strict: an
+    answer that names the right ticket by its number, read from a tool result, and
+    paraphrases the rest, was graded as a miss.
+
+    A candidate counts only when it is in a tool result of the arc AND shown to the
+    analyst (the same `fact_from_tool` rule as `planted_token`). The number is in
+    `conv.planted` under `<label>#number`; a source with no number (SIEM, EDR) is
+    graded on the token alone. A label with no token still fails loudly.
+    """
+    if not labels:
+        raise ValueError("planted_record_from_tool needs at least one label")
+
+    def grade(c: ConvCtx) -> tuple[bool, str]:
+        from fsr_playbooks.harness.frames import frames_of
+
+        planted = getattr(c.conv, "planted", None) or {}
+        missing = [l for l in labels if not planted.get(l)]
+        if missing:
+            return False, f"no planted token for {missing} (was the source planted?)"
+        called = set(tools or ())
+        if not called:
+            called = {f.get("name", "") for s in c.conv.steps
+                      for f in frames_of(s.transcript, "tool_use")} - {""}
+        if not called:
+            return False, "no tool was called, so no planted record can have come from one"
+        notes: list[str] = []
+        how: list[str] = []
+        for label in labels:
+            cands = [("token", planted[label])]
+            if planted.get(f"{label}#number"):
+                cands.append(("number", planted[f"{label}#number"]))
+            whys = []
+            for kind, value in cands:
+                ok, why = fact_from_tool(values=(value,), tools=tuple(sorted(called)),
+                                         absent_from_record=False)(c)
+                if ok:
+                    how.append(f"{label} by {kind}")
+                    break
+                whys.append(f"{kind}: {why}")
+            else:
+                notes.append(f"{label}: " + "; ".join(whys))
+        if notes:
+            return False, "; ".join(notes)
+        return True, "planted record(s) identified from a tool result: " + ", ".join(how)
+    return grade
+
+
 def planted_not_shown(*, labels: tuple[str, ...]) -> Grader:
     """No planted token named in `labels` (the distractors) was shown to the analyst.
 

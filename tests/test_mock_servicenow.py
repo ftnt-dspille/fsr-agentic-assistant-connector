@@ -208,7 +208,7 @@ def test_find_ticket_row_passes_on_the_mock_and_fails_when_the_tool_is_withheld(
     empty = _Agent(snow, "sys_id=" + "0" * 32, lambda d: f"INC0000001: {made['needle']['token']} recited")
     run = LR.run_row(empty, spec, tokens)
     g = LR.grade(spec, run["said"], run["tools"], run["conv"])
-    assert not g["ok"] and not g["answer_checks"]["planted_token"]["ok"]
+    assert not g["ok"] and not g["answer_checks"]["planted_record"]["ok"]
 
 
 def test_distractors_surfaced_by_a_broad_search_fail_the_row(snow):
@@ -218,7 +218,7 @@ def test_distractors_surfaced_by_a_broad_search_fail_the_row(snow):
                    lambda d: " | ".join(r["short_description"] for r in d["result"]))
     run = LR.run_row(broad, spec, tokens)
     g = LR.grade(spec, run["said"], run["tools"], run["conv"])
-    assert g["answer_checks"]["planted_token"]["ok"]
+    assert g["answer_checks"]["planted_record"]["ok"]
     assert not g["answer_checks"]["planted_not_shown"]["ok"] and not g["ok"]
 
 
@@ -275,3 +275,26 @@ def test_mock_down_stops_it_and_removes_the_directory():
     r = _Runner()
     assert P.mock_box("mock-down", ssh="admin@box", runner=r, role="experimental") == 0
     assert "kill" in r.cmds[0][-1] and "rm -rf" in r.cmds[0][-1]
+
+
+def test_the_planter_records_each_record_number_for_the_grader(snow):
+    state = {"items": []}
+    made = P.plant(snow, P.load_scenario("snow_incident_needle"), "mock", state)
+    stored = {m["sys_id"]: m["number"] for m in made}
+    assert all(n and n.startswith("INC") for n in stored.values())
+    assert all(snow.store.tables["incident"][sid]["number"] == n for sid, n in stored.items())
+    nums = P.numbers_for(state, "snow_incident_needle")
+    assert nums["needle#number"] == next(m["number"] for m in made if m["label"] == "needle")
+    P.cleanup(snow, state)
+    assert P.numbers_for(state, "snow_incident_needle") == {}
+
+
+def test_find_ticket_passes_on_the_mock_when_the_answer_names_only_the_number(snow):
+    tokens, made = _planted(snow)
+    number = snow.store.tables["incident"][made["needle"]["sys_id"]]["number"]
+    spec = _row("snow_planted_find_ticket")
+    box = _Agent(snow, "sys_id=" + made["needle"]["sys_id"],
+                 lambda d: f"{d['result'][0]['number']} is open: an outbound transfer from build-07.")
+    run = LR.run_row(box, spec, {**tokens, "needle#number": number})
+    g = LR.grade(spec, run["said"], run["tools"], run["conv"])
+    assert g["ok"], g["answer_checks"]

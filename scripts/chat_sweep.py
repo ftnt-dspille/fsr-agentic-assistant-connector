@@ -442,6 +442,20 @@ def _planted_token(value: Any):
                                       tools=tuple(str(t) for t in tools) or None)
 
 
+def _planted_record(value: Any):
+    """`"planted_record": {"labels": ["needle"], "tools": [...]?}` -- each planted
+    record was identified to the analyst by its token or its record number, from
+    a tool result (live rows)."""
+    if not isinstance(value, dict) or not (set(value) <= {"labels", "tools"}):
+        raise ValueError('expected {"labels": [...], "tools": [...]?}')
+    labels = value.get("labels") or []
+    tools = value.get("tools") or []
+    if not (isinstance(labels, list) and labels):
+        raise ValueError("planted_record needs a non-empty labels list")
+    return CS.planted_record_from_tool(labels=tuple(str(l) for l in labels),
+                                       tools=tuple(str(t) for t in tools) or None)
+
+
 def _planted_not_shown(value: Any):
     """`"planted_not_shown": {"labels": ["distractor_similar", ...]}` -- none of
     these planted tokens (the distractors) was shown to the analyst (live rows)."""
@@ -545,6 +559,8 @@ EXPECTATIONS: dict[str, tuple[Any, str]] = {
                        "result and is absent from the mounted record"),
     "planted_token": (_planted_token,
                       "a planted per-run token reached the answer through a tool result"),
+    "planted_record": (_planted_record,
+                       "a planted record was identified by its token or record number from a tool result"),
     "planted_not_shown": (_planted_not_shown,
                           "no planted distractor token was shown to the analyst"),
     "host_and_incident": (_host_and_incident,

@@ -212,6 +212,7 @@ def test_every_vocabulary_entry_builds_a_callable_grader():
         "verdict_is": {"any_of": ["benign", "false_positive"]},
         "effort": {"band": "lookup"},
         "planted_token": {"labels": ["needle"]},
+        "planted_record": {"labels": ["needle"]},
         "planted_not_shown": {"labels": ["distractor_similar"]},
         "host_and_incident": {"host": "build-07"},
         "policy_decided": {"outcome": "would_act", "rule": "block-external-ip"},

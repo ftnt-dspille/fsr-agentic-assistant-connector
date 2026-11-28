@@ -124,6 +124,32 @@ def tokens_for(state: dict, scenario: str) -> dict[str, str]:
     return out
 
 
+def numbers_for(state: dict, scenario: str) -> dict[str, str]:
+    """{"<label>#number": record number} of the uncleaned plants that have one
+    (a ServiceNow incident gets its INC number from the source), for the grader."""
+    return {f"{it['label']}#number": it["number"] for it in state.get("items", [])
+            if it.get("scenario") == scenario and not it.get("cleaned") and it.get("number")}
+
+
+def field_of(data: Any, sys_id: str, key: str) -> str | None:
+    """`key` of the record with `sys_id` in a connector result, if it is there."""
+    def walk(o: Any) -> str | None:
+        if isinstance(o, dict):
+            if o.get("sys_id") == sys_id and isinstance(o.get(key), str) and o[key]:
+                return o[key]
+            for x in o.values():
+                r = walk(x) if isinstance(x, (dict, list)) else None
+                if r:
+                    return r
+        elif isinstance(o, list):
+            for x in o:
+                r = walk(x)
+                if r:
+                    return r
+        return None
+    return walk(data)
+
+
 # --------------------------------------------------------------- connector ---
 def _run(client: Any, op: str, params: dict, config: str) -> Any:
     res = client.connectors.execute(CONNECTOR, op, config=config, params=params)
@@ -203,6 +229,7 @@ def plant(client: Any, scenario: dict, config: str, state: dict) -> list[dict]:
         entry = {"scenario": scenario["name"], "label": item["label"], "role": item["role"],
                  "token": token, "table": table, "sys_id": ids[0], "config": config,
                  "source": scenario.get("source", CONNECTOR),
+                 "number": field_of(data, ids[0], "number"),
                  "cleaned": False}
         state["items"].append(entry)
         made.append(entry)

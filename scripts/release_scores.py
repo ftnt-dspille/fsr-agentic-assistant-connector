@@ -46,7 +46,7 @@ CONNECTOR = "connector-fsr-agentic-assistant"
 # The checks that say "the planted evidence reached the analyst through a tool".
 # A row declares one; `found` follows whichever it declares. (Reading only
 # `planted_token` scored the host_and_incident row found=0 on every run.)
-NEEDLE_CHECKS = ("planted_token", "host_and_incident")
+NEEDLE_CHECKS = ("planted_token", "planted_record", "host_and_incident")
 
 
 def _needle_ok(run: dict) -> bool:

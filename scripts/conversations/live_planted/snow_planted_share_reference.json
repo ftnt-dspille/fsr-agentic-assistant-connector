@@ -10,7 +10,7 @@
     {"user": "Check ServiceNow for an open incident that references the Quarterly-Review share and tell me what was reported."}
   ],
   "expect": {
-    "planted_token": {"labels": ["needle"]},
+    "planted_record": {"labels": ["needle"]},
     "planted_not_shown": {"labels": ["distractor_similar", "distractor_other_host"]}
   }
 }
