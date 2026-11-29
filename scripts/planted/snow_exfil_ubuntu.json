@@ -1,0 +1,31 @@
+{
+ "name": "snow_exfil_ubuntu",
+ "source": "servicenow",
+ "connector": "servicenow",
+ "table": "incident",
+ "why": [
+  "Threat type: data exfiltration to an external host (correlates with the EDR detection on host ubuntu). One needle plus distractors that look related but carry",
+  "their own per-run token. {token} is replaced at plant time, one per item, and",
+  "the token never appears in the user message, only in a tool result."
+ ],
+ "items": [
+  {
+   "label": "needle",
+   "role": "needle",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} host ubuntu uploaded a large compressed archive to an external address",
+   "description": "Planted test record {token}. Network operations reported that host ubuntu sent roughly 4 GB of compressed data to 203.0.113.9 over a nonstandard port outside business hours. The archive contents were staged from the customer exports directory beforehand."
+  },
+  {
+   "label": "distractor_similar",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} nightly rsync from host ubuntu to the internal archive server",
+   "description": "Planted test record {token}. The standard nightly rsync to arch-01.example.com completed normally and stayed inside the internal network."
+  },
+  {
+   "label": "distractor_other_host",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} large download on host build-11",
+   "description": "Planted test record {token}. Developer pulled a container base image from a public registry. Inbound only, expected."
+  }
+ ]
+}

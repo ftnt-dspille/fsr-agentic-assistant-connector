@@ -200,3 +200,23 @@ def test_cli_verbs_end_to_end(tmp_path, capsys):
     assert "nothing planted" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         P.main(["plant", "--state", st], client=sn)           # config is required
+
+
+THREAT_SCENARIOS = sorted(
+    p.stem for p in Path(P.SCENARIO_DIR).glob("snow_*_*.json") if p.stem != "snow_incident_needle")
+
+
+def test_threat_scenarios_cover_the_expected_variety():
+    assert len(THREAT_SCENARIOS) >= 8
+
+
+@pytest.mark.parametrize("name", THREAT_SCENARIOS)
+def test_threat_scenario_has_one_needle_and_tokens_everywhere(name):
+    spec = P.load_scenario(name)
+    items = spec["items"]
+    assert [i["role"] for i in items].count("needle") == 1
+    assert 2 <= len(items) <= 3
+    for i in items:
+        assert "{token}" in i["short_description"], (name, i["label"])
+        assert "{token}" in i["description"], (name, i["label"])
+        assert P.TEST_LABEL in i["short_description"]

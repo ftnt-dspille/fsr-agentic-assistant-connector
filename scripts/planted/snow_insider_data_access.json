@@ -1,0 +1,31 @@
+{
+ "name": "snow_insider_data_access",
+ "source": "servicenow",
+ "connector": "servicenow",
+ "table": "incident",
+ "why": [
+  "Threat type: insider data access. One needle plus distractors that look related but carry",
+  "their own per-run token. {token} is replaced at plant time, one per item, and",
+  "the token never appears in the user message, only in a tool result."
+ ],
+ "items": [
+  {
+   "label": "needle",
+   "role": "needle",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} departing employee bulk downloaded customer records from the CRM the week of resignation",
+   "description": "Planted test record {token}. The data loss team flagged a user who submitted resignation notice and then exported 12000 customer records from the CRM in three evenings, then copied the files to a personal cloud storage service from wks-sales-31."
+  },
+  {
+   "label": "distractor_similar",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} sales manager monthly CRM export for forecasting",
+   "description": "Planted test record {token}. Manager runs a standard monthly pipeline export, aggregate only, approved report."
+  },
+  {
+   "label": "distractor_other_host",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} offboarding checklist for contractor on wks-sales-09",
+   "description": "Planted test record {token}. Routine offboarding: account disable and laptop return. No data movement."
+  }
+ ]
+}

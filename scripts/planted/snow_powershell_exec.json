@@ -1,0 +1,31 @@
+{
+ "name": "snow_powershell_exec",
+ "source": "servicenow",
+ "connector": "servicenow",
+ "table": "incident",
+ "why": [
+  "Threat type: suspicious PowerShell / script execution. One needle plus distractors that look related but carry",
+  "their own per-run token. {token} is replaced at plant time, one per item, and",
+  "the token never appears in the user message, only in a tool result."
+ ],
+ "items": [
+  {
+   "label": "needle",
+   "role": "needle",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} encoded PowerShell launched by an Office macro on wks-ops-18 downloaded a payload",
+   "description": "Planted test record {token}. Detection on wks-ops-18 shows WINWORD spawning powershell.exe with a base64 encoded command that fetched a script from hxxp://downloads.example.com/stage.ps1 and executed it in memory."
+  },
+  {
+   "label": "distractor_similar",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} admin PowerShell inventory script on wks-ops-18",
+   "description": "Planted test record {token}. IT ran its signed inventory script from the management share. Approved script, no network download."
+  },
+  {
+   "label": "distractor_other_host",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} VBA macro warning on wks-ops-21",
+   "description": "Planted test record {token}. User saw a macro warning on an internal budget workbook. Signed by the finance team, benign."
+  }
+ ]
+}

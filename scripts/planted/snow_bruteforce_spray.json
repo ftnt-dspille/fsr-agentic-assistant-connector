@@ -1,0 +1,31 @@
+{
+ "name": "snow_bruteforce_spray",
+ "source": "servicenow",
+ "connector": "servicenow",
+ "table": "incident",
+ "why": [
+  "Threat type: brute-force / password spray. One needle plus distractors that look related but carry",
+  "their own per-run token. {token} is replaced at plant time, one per item, and",
+  "the token never appears in the user message, only in a tool result."
+ ],
+ "items": [
+  {
+   "label": "needle",
+   "role": "needle",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} password spray against the VPN gateway: one source, hundreds of accounts, few attempts each",
+   "description": "Planted test record {token}. Authentication logs on the VPN gateway vpn-gw-01 show 198.51.100.200 trying one or two common passwords against over 400 distinct usernames in an hour, with three successful logins at the end."
+  },
+  {
+   "label": "distractor_similar",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} single user locked out of the VPN after repeated failures",
+   "description": "Planted test record {token}. One employee mistyped a new password several times from home and was locked out. Single account, single source."
+  },
+  {
+   "label": "distractor_other_host",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} MFA enrollment backlog at vpn-gw-02",
+   "description": "Planted test record {token}. Many users re-enrolling MFA after a token refresh. Failed prompts are expected."
+  }
+ ]
+}

@@ -1,0 +1,31 @@
+{
+ "name": "snow_ransomware_precursor",
+ "source": "servicenow",
+ "connector": "servicenow",
+ "table": "incident",
+ "why": [
+  "Threat type: ransomware precursor. One needle plus distractors that look related but carry",
+  "their own per-run token. {token} is replaced at plant time, one per item, and",
+  "the token never appears in the user message, only in a tool result."
+ ],
+ "items": [
+  {
+   "label": "needle",
+   "role": "needle",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} backup catalog deleted and shadow copies disabled on file server fs-arch-01",
+   "description": "Planted test record {token}. The backup administrator found the backup catalog on fs-arch-01 deleted and volume shadow copies disabled within minutes of each other, followed by a burst of renamed files with an unfamiliar extension on the Projects share."
+  },
+  {
+   "label": "distractor_similar",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} scheduled backup pruning on fs-arch-01",
+   "description": "Planted test record {token}. Retention policy pruned old backup sets on schedule. The catalog is intact and shadow copies are enabled."
+  },
+  {
+   "label": "distractor_other_host",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} disk space warning on fs-arch-02",
+   "description": "Planted test record {token}. Volume reached 90 percent usage. Capacity request opened, nothing suspicious."
+  }
+ ]
+}

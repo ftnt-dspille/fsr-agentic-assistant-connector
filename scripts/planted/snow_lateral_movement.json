@@ -1,0 +1,31 @@
+{
+ "name": "snow_lateral_movement",
+ "source": "servicenow",
+ "connector": "servicenow",
+ "table": "incident",
+ "why": [
+  "Threat type: lateral movement / suspicious internal authentication. One needle plus distractors that look related but carry",
+  "their own per-run token. {token} is replaced at plant time, one per item, and",
+  "the token never appears in the user message, only in a tool result."
+ ],
+ "items": [
+  {
+   "label": "needle",
+   "role": "needle",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} service account svc-deploy logged in over RDP to six servers in ten minutes from jump-03",
+   "description": "Planted test record {token}. The identity team saw service account svc-deploy authenticate over RDP to six different servers within ten minutes, all sourced from the internal address 192.0.2.41 (jump-03). This account normally runs only unattended deployments."
+  },
+  {
+   "label": "distractor_similar",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} svc-deploy scheduled deployment window on app-05",
+   "description": "Planted test record {token}. Planned deployment ran under svc-deploy during the approved change window, single target, as usual."
+  },
+  {
+   "label": "distractor_other_host",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} admin RDP session to dc-02 from the helpdesk",
+   "description": "Planted test record {token}. Helpdesk administrator connected to dc-02 for a ticketed password unlock. Matches the change record."
+  }
+ ]
+}

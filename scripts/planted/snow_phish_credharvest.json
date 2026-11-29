@@ -1,0 +1,31 @@
+{
+ "name": "snow_phish_credharvest",
+ "source": "servicenow",
+ "connector": "servicenow",
+ "table": "incident",
+ "why": [
+  "Threat type: phishing with credential harvest. One needle plus distractors that look related but carry",
+  "their own per-run token. {token} is replaced at plant time, one per item, and",
+  "the token never appears in the user message, only in a tool result."
+ ],
+ "items": [
+  {
+   "label": "needle",
+   "role": "needle",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} finance user entered Microsoft 365 credentials on a fake sign-in page reached from a mailed invoice link",
+   "description": "Planted test record {token}. Reported by the service desk: a finance analyst on wks-fin-14 followed an invoice email to a look-alike sign-in page hosted at login-portal.example.com (198.51.100.23) and submitted a password. The mailbox shows a new inbox rule forwarding to an outside address."
+  },
+  {
+   "label": "distractor_similar",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} reminder email about invoice approvals from AP team",
+   "description": "Planted test record {token}. A routine accounts payable reminder was flagged by a user as suspicious. Header review shows the sender is the internal AP mailbox. No link clicked."
+  },
+  {
+   "label": "distractor_other_host",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} password reset request for wks-hr-03",
+   "description": "Planted test record {token}. User forgot their password and used the self-service portal. Normal reset, no anomalies."
+  }
+ ]
+}
