@@ -558,17 +558,26 @@ def standing_server_url(public_url: str) -> str:
     return public_url.rstrip("/")
 
 
+def env_file_for(alias: str, runner: Any = subprocess.run, env: dict | None = None) -> str:
+    """The registry env file for another alias. The BOX's own FSR_* values are loaded in
+    this process (make plant sources the BOX env), and pyfsr then answers from them as a
+    one-instance 'default' registry, so the lookup runs without them."""
+    env = dict(os.environ if env is None else env)
+    clean = {k: v for k, v in env.items() if not k.startswith("FSR_")}
+    out = runner([sys.executable, "-m", "pyfsr.cli", "instances", "env", alias,
+                  "--field", "PYFSR_ENV_FILE"], capture_output=True, text=True, env=clean)
+    path = out.stdout.strip().strip("'")
+    if out.returncode or not path:
+        raise PlanterError(f"FOR={alias}: the pyfsr registry has no env file for it")
+    return path
+
+
 def client_for(alias: str) -> Any:
     """A pyfsr client for another registry alias (REST only: config, never code)."""
     import urllib3
     from pyfsr.config import EnvConfig
     urllib3.disable_warnings()
-    out = subprocess.run([sys.executable, "-m", "pyfsr.cli", "instances", "env", alias,
-                          "--field", "PYFSR_ENV_FILE"], capture_output=True, text=True)
-    path = out.stdout.strip().strip("'")
-    if out.returncode or not path:
-        raise PlanterError(f"FOR={alias}: the pyfsr registry has no env file for it")
-    return EnvConfig.from_env_file(path, override=True).client(timeout=120)
+    return EnvConfig.from_env_file(env_file_for(alias), override=True).client(timeout=120)
 
 
 def mock_standing(verb: str, *, env: dict | None = None, runner: Any = subprocess.run,

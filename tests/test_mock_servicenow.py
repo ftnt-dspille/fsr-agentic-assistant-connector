@@ -469,3 +469,18 @@ def test_standing_port_comes_from_the_env_when_set(tmp_path):
     r2 = _Runner()
     P.mock_standing("mock-standing-up", env=ENV, runner=r2, creds_path=tmp_path / "c.json")
     assert "18444" not in r2.cmds[-1][-1] and "443" in r2.cmds[-1][-1]
+
+
+def test_the_for_lookup_ignores_the_box_env_loaded_in_this_process():
+    seen = {}
+
+    class _Out:
+        returncode, stdout = 0, "/envs/.env.other\n"
+
+    def run(argv, **kw):
+        seen.update(kw["env"])
+        return _Out()
+
+    path = P.env_file_for("other", runner=run, env={"FSR_BASE_URL": "https://box.example.com", "HOME": "/h"})
+    assert path == "/envs/.env.other"
+    assert "FSR_BASE_URL" not in seen and seen["HOME"] == "/h"
