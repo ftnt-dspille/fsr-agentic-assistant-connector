@@ -1149,6 +1149,26 @@ class CreateScheduledTaskParams(BaseModel):
     notify_target: Optional[str] = None
 
 
+class ScheduleShiftSummaryParams(BaseModel):
+    """Input shape for schedule_shift_summary: put the end-of-shift digest on a
+    cron. A deterministic report (shift_summary), not an agent turn. Idempotent
+    on `name` (default 'shift-digest')."""
+    model_config = _ALLOW_PARAMS
+
+    # Standard 5-field cron expression; parsed into the scheduler's crontab.
+    cron: str
+    # The connector-config NAME the runner's shift_summary step runs under.
+    agent_config: str
+    name: Optional[str] = Field(default="shift-digest")
+    # Window length in hours baked into the scheduled digest (default 8).
+    hours: Optional[float] = Field(default=8)
+    # Send the digest through the configured notification channel (default on;
+    # the point of scheduling it unattended).
+    notify: Optional[bool] = Field(default=True)
+    timezone: Optional[str] = Field(default="UTC")
+    enabled: Optional[bool] = Field(default=True)
+
+
 class CreateScheduledTaskResponse(BaseModel):
     model_config = _ALLOW
 
@@ -1157,6 +1177,11 @@ class CreateScheduledTaskResponse(BaseModel):
     wf_iri: Optional[str] = None
     schedule_name: Optional[str] = None
     error: Optional[dict[str, Any]] = None
+
+
+class ScheduleShiftSummaryResponse(CreateScheduledTaskResponse):
+    """Response from schedule_shift_summary: same shape as a scheduled task
+    (ok, name, wf_iri, schedule_name) -- it uses the same scheduler row."""
 
 
 class GetScheduledTaskParams(BaseModel):

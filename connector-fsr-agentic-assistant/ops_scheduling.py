@@ -6,7 +6,7 @@ from .pydantic_models import (
     CreateScheduledTaskParams, GetScheduledTaskParams,
     UpdateScheduledTaskParams, DeleteScheduledTaskParams,
     RunScheduledTaskNowParams, ListScheduledTaskRunsParams,
-    NotifyFindingParams,
+    NotifyFindingParams, ScheduleShiftSummaryParams,
 )
 
 from .ops_common import (
@@ -298,6 +298,129 @@ def create_scheduled_task(config: dict, params: dict) -> dict:
         "collection_uuid": pushed.get("collection_uuid"),
         "timezone": timezone, "enabled": enabled,
         "notify_target": notify_target,
+    })
+    return {"ok": True, "name": name, "wf_iri": wf_iri,
+            "schedule_name": sched_name}
+
+
+# ---------- Scheduled shift digest (deterministic, no agent) ----------------
+#
+# The end-of-shift digest (ops_shift.shift_summary) is a pure report over stored
+# data -- no model, no agent loop. schedule_shift_summary puts it on the same
+# scheduler machinery as the agent tasks, so an unattended box mails the overnight
+# SOC report by itself. The runner playbook is one Connectors step calling
+# shift_summary with notify on (shift_summary sends the digest through the box's
+# configured channel itself). Idempotent on `name`, and it shares the
+# scheduled_tasks store + schedule rows with the agent tasks, so list / get /
+# delete / run_now manage it unchanged (intent='shift_summary' discriminates it).
+
+
+def _compile_shift_runner_playbook(name: str, hours: float, agent_config: str,
+                                   notify: bool = True) -> dict:
+    """Compile the shift-digest runner: one Connectors step calling
+    shift_summary(hours, notify). No model, no agent loop -- every number is read
+    from stored data, so this is a deterministic scheduled report. Returns
+    {ok, workflow_json?, errors}."""
+    import yaml
+    fsr_playbooks = _import_fsr_playbooks()
+    playbook = {
+        "playbooks": [
+            {
+                "name": f"Scheduled Shift Digest -- {name}",
+                "steps": [
+                    {"name": "start", "type": "start", "next": "shift_summary"},
+                    {
+                        "name": "shift_summary",
+                        "type": "Connectors",
+                        "connector": _connector_name(),
+                        "operation": "shift_summary",
+                        "config": agent_config,
+                        "params": {"hours": hours, "notify": notify},
+                    },
+                ],
+            }
+        ]
+    }
+    yaml_text = yaml.dump(playbook, default_flow_style=False, sort_keys=False,
+                         allow_unicode=True)
+    result = fsr_playbooks.compile_yaml(yaml_text, _reference_db_path())
+    return {
+        "ok": result.ok,
+        "workflow_json": result.fsr_json if result.ok else None,
+        "errors": _serialize_errors(result.errors),
+    }
+
+
+def schedule_shift_summary(config: dict, params: dict) -> dict:
+    """Schedule the end-of-shift digest to run and notify on a cron. Unlike a
+    scheduled agent task, this fires the deterministic shift_summary op (a report
+    over stored data), not a model turn. Idempotent on `name` (default
+    'shift-digest'): recompiles the runner + get_or_creates the schedule.
+    Returns {ok, name, wf_iri, schedule_name}."""
+    _check_params(ScheduleShiftSummaryParams, params)
+    name = params.get("name") or "shift-digest"
+    cron = _require(params, "cron")
+    try:
+        _parse_cron(cron)  # fail fast, before compiling or pushing anything
+    except ConnectorError as e:
+        return _err("bad_cron", str(e))
+    hours = float(params.get("hours") or 8)
+    agent_config = _require(params, "agent_config")
+    timezone = params.get("timezone") or "UTC"
+    enabled = bool(params.get("enabled", True))
+    notify = bool(params.get("notify", True))
+
+    mr, err = _require_transport(
+        "schedule_shift_summary requires the FortiSOAR runtime to push the "
+        "runner playbook and create the schedule.")
+    if err:
+        return err
+
+    # 1. Compile the deterministic runner playbook.
+    compiled = _compile_shift_runner_playbook(name, hours, agent_config, notify)
+    if not compiled["ok"]:
+        return _err("compile_failed",
+                    "shift digest runner did not compile",
+                    errors=compiled["errors"])
+
+    # 2. Push (overwrite any prior runner for this name).
+    pushed = push_playbook(config, {"workflow_json": compiled["workflow_json"],
+                                    "overwrite": True})
+    if not pushed.get("ok"):
+        return _err("push_failed", f"shift digest runner push failed: "
+                    f"{pushed.get('error') or pushed}")
+    wf_iri = _wf_iri_from_push(pushed)
+
+    # 3. Create / update the schedule row (shares the agent-sched: namespace).
+    sched_name = f"agent-sched:{name}"
+    try:
+        existing = _schedule_get_by_name(mr, sched_name)
+        if existing is None:
+            _schedule_create(mr, sched_name, wf_iri, cron, timezone, enabled)
+        else:
+            body = _copy_update(existing, crontab={**_parse_cron(cron),
+                                                   **{"timezone": timezone}},
+                               kwargs={**existing.get("kwargs", {}),
+                                       "wf_iri": wf_iri, "timezone": timezone},
+                               enabled=enabled)
+            _schedule_put(mr, body)
+    except Exception as e:
+        return _err("schedule_create_failed", str(e), wf_iri=wf_iri)
+
+    # 4. Persist the task def (intent='shift_summary' marks the kind; prompt is
+    #    a human-readable label so list/get read naturally). allow_mutating is
+    #    always off -- the digest only reads.
+    from .storage import default_storage
+    storage = default_storage()
+    storage.upsert_scheduled_task({
+        "name": name, "cron": cron, "intent": "shift_summary",
+        "prompt": f"Shift digest over the last {hours:g}h"
+                  + (" (sent to the configured channel)" if notify else ""),
+        "allow_mutating": False, "agent_config": agent_config,
+        "wf_iri": wf_iri, "wf_uuid": pushed.get("workflow_uuid"),
+        "collection_uuid": pushed.get("collection_uuid"),
+        "timezone": timezone, "enabled": enabled,
+        "notify_target": "",
     })
     return {"ok": True, "name": name, "wf_iri": wf_iri,
             "schedule_name": sched_name}

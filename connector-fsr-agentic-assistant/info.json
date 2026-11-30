@@ -1702,6 +1702,26 @@
       "output_schema": { "ok": "boolean", "name": "string", "wf_iri": "string", "schedule_name": "string" }
     },
     {
+      "operation": "schedule_shift_summary",
+      "title": "Schedule Shift Summary",
+      "annotation": "schedule_shift_summary",
+      "description": "Put the end-of-shift digest on a cron so an unattended box sends the overnight SOC report by itself. Unlike a scheduled agent task, this fires the deterministic shift_summary op (a report over stored data, no model turn) and sends it through the configured notification channel. Idempotent on name (updates if it exists).",
+      "category": "utilities",
+      "is_config_required": true,
+      "visible": true,
+      "enabled": true,
+      "parameters": [
+        { "name": "cron", "title": "Cron", "type": "text", "required": true, "editable": true, "visible": true, "description": "5-field cron: minute hour day_of_month month_of_year day_of_week (e.g. '0 7 * * *' = daily 07:00)." },
+        { "name": "agent_config", "title": "Agent config", "type": "text", "required": true, "editable": true, "visible": true, "description": "Connector config name the digest runs under (e.g. fsrpb-anthropic)." },
+        { "name": "name", "title": "Name", "type": "text", "required": false, "editable": true, "visible": true, "value": "shift-digest", "description": "Task name (the stable lookup key). Default 'shift-digest'." },
+        { "name": "hours", "title": "Hours", "type": "decimal", "required": false, "editable": true, "visible": true, "value": 8, "description": "Window length in hours baked into each digest (default 8)." },
+        { "name": "notify", "title": "Send as notification", "type": "checkbox", "required": false, "editable": true, "visible": true, "value": true, "description": "Send the digest through the configured notification channel (default on). Needs Notify On Unattended Runs to be on." },
+        { "name": "timezone", "title": "Timezone", "type": "text", "required": false, "editable": true, "visible": true, "value": "UTC", "description": "IANA timezone for the crontab." },
+        { "name": "enabled", "title": "Enabled", "type": "checkbox", "required": false, "editable": true, "visible": true, "value": true, "description": "Create the schedule enabled." }
+      ],
+      "output_schema": { "ok": "boolean", "name": "string", "wf_iri": "string", "schedule_name": "string" }
+    },
+    {
       "operation": "list_scheduled_tasks",
       "title": "List Scheduled Agent Tasks",
       "annotation": "list_scheduled_tasks",

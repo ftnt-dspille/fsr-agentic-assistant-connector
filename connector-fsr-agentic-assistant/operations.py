@@ -36,7 +36,7 @@ from .pydantic_models import (
     PushPlaybookResponse, DecompilePlaybookResponse, DryRunPlaybookResponse,
     RenderJinjaResponse, QueryStoreResponse, GetSessionTraceResponse,
     ListMcpToolsResponse, ModelChoice,
-    CreateScheduledTaskResponse, GetScheduledTaskResponse,
+    CreateScheduledTaskResponse, ScheduleShiftSummaryResponse, GetScheduledTaskResponse,
     ListScheduledTasksResponse, UpdateScheduledTaskResponse,
     DeleteScheduledTaskResponse, RunScheduledTaskNowResponse,
     ListScheduledTaskRunsResponse, NotifyFindingResponse,
@@ -102,7 +102,7 @@ from .ops_playbooks_persist import (
 from .ops_scheduling import (
     create_scheduled_task, delete_scheduled_task,
     get_scheduled_task, list_scheduled_task_runs, list_scheduled_tasks, notify_finding,
-    run_scheduled_task_now,
+    run_scheduled_task_now, schedule_shift_summary,
 )  # noqa: F401
 from .ops_tools import (
     list_agent_tools,
@@ -125,7 +125,7 @@ _MOCKABLE = {
     "push_playbook", "update_playbook", "dry_run_playbook", "render_jinja",
     "create_scheduled_task", "list_scheduled_tasks", "get_scheduled_task",
     "update_scheduled_task", "delete_scheduled_task", "run_scheduled_task_now",
-    "list_scheduled_task_runs", "notify_finding",
+    "list_scheduled_task_runs", "schedule_shift_summary", "notify_finding",
     "list_usage", "get_usage_summary", "list_pending", "get_audit_trail",
     "list_active_sessions",
 }
@@ -196,6 +196,7 @@ _LIVE_OPERATIONS = {
     "delete_scheduled_task": delete_scheduled_task,
     "run_scheduled_task_now": run_scheduled_task_now,
     "list_scheduled_task_runs": list_scheduled_task_runs,
+    "schedule_shift_summary": schedule_shift_summary,
     "notify_finding": notify_finding,
     "auto_triage": auto_triage,
     "set_auto_triage": set_auto_triage,
@@ -261,6 +262,7 @@ _RESPONSE_MODELS = {
     "delete_scheduled_task": DeleteScheduledTaskResponse,
     "run_scheduled_task_now": RunScheduledTaskNowResponse,
     "list_scheduled_task_runs": ListScheduledTaskRunsResponse,
+    "schedule_shift_summary": ScheduleShiftSummaryResponse,
     "notify_finding": NotifyFindingResponse,
     "auto_triage": AutoTriageResponse,
     "set_auto_triage": SetAutoTriageResponse,
