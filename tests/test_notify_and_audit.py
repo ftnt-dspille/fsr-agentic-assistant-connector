@@ -34,9 +34,9 @@ class Channel:
         self.result = {"ok": True, "channel": "smtp", "channel_label": "Email (SMTP)",
                        "subject": "s"}
 
-    def __call__(self, subject, body, name, session_id, target):
+    def __call__(self, subject, body, name, session_id, target, html=None):
         self.sent.append({"subject": subject, "body": body, "target": target,
-                          "name": name, "session_id": session_id})
+                          "name": name, "session_id": session_id, "html": html})
         return self.result
 
 

@@ -734,11 +734,14 @@ def _build_finding_message(task_name: str, verdict: str, session_id: str,
 
 
 def _send_notification(subject: str, body: str, name: str, session_id: str,
-                       target: str) -> dict:
+                       target: str, html: str | None = None) -> dict:
     """Send (subject, body) on the box's highest-priority notification channel
-    (SMTP / Slack / Teams / SMS). Returns {ok, channel, channel_label, subject}
-    when sent, {ok, skipped, message} when nothing could be sent (no runtime,
-    no channel, no recipient), or an error envelope when the send failed."""
+    (SMTP / Slack / Teams / SMS). `html`, when given, is used as the body for an
+    email channel (its send_email body is richtext, so plain text collapses into
+    one blob); Slack/Teams keep the plain text. Returns {ok, channel,
+    channel_label, subject} when sent, {ok, skipped, message} when nothing could
+    be sent (no runtime, no channel, no recipient), or an error envelope when the
+    send failed."""
     # Discover channels via crudhub. No transport in dev → no_channels (the
     # finding still lands in the history drawer).
     mr, terr = _require_transport()
@@ -754,6 +757,11 @@ def _send_notification(subject: str, body: str, name: str, session_id: str,
     builder = next((b for c, o, l, b in _NOTIFICATION_CHANNELS
                    if c == ch["connector"]), None)
     op_params = builder(subject, body, name, session_id) if builder else {}
+    # An email channel's body is richtext: send the HTML so it does not collapse
+    # into one blob. Slack/Teams keep the plain text (HTML tags would show raw).
+    if html and ch["connector"] in ("smtp", "smtp_ng"):
+        op_params["body"] = html
+        op_params["content_type"] = "text/html"
     # Fill the channel-specific target (email address / slack channel).
     if target:
         if "to" in op_params:

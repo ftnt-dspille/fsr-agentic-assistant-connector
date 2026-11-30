@@ -302,6 +302,17 @@
         "value": ""
       },
       {
+        "name": "ui_base_url",
+        "title": "FortiSOAR URL (for links)",
+        "type": "text",
+        "tooltip": "Base URL of this FortiSOAR, e.g. https://soar.example.com. When set, case names in the email digest link to the record.",
+        "description": "Base URL used to build record links in email notifications (optional).",
+        "visible": true,
+        "editable": true,
+        "required": false,
+        "value": ""
+      },
+      {
         "name": "redaction_mode",
         "title": "Model Provider Redaction",
         "type": "select",

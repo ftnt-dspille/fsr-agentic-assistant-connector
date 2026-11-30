@@ -141,6 +141,117 @@ def render_text(d: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+# Email clients collapse the plain text into one blob (newlines are not markup),
+# so a notification to an email channel sends this HTML instead. It is the SAME
+# numbers and wording as render_text -- just formatted -- with inline styles
+# (clients strip <style>/classes) and every record-supplied string escaped.
+_FONT = "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;"
+_PRIO_COLOR = {"P1": "#dc2626", "P2": "#ea580c", "P3": "#ca8a04", "P4": "#6b7280"}
+
+
+def _prio_badge(prio: str | None) -> str:
+    if not prio:
+        return ""
+    import html as _h
+    color = _PRIO_COLOR.get(prio, "#6b7280")
+    return (f'<span style="display:inline-block;{_FONT}font-size:11px;font-weight:700;'
+            f'color:#ffffff;background:{color};border-radius:4px;padding:1px 6px;'
+            f'margin-right:8px;">{_h.escape(prio)}</span>')
+
+
+def _section(title: str, items: list[str], empty: str | None = None) -> str:
+    head = (f'<div style="{_FONT}font-size:12px;font-weight:600;text-transform:uppercase;'
+            f'letter-spacing:.05em;color:#6b7280;margin:22px 0 6px;'
+            f'border-bottom:1px solid #e5e7eb;padding-bottom:5px;">{title}</div>')
+    if not items:
+        return head + (f'<div style="{_FONT}font-size:14px;color:#9ca3af;'
+                       f'padding:5px 0;">{empty or "Nothing to report."}</div>')
+    rows = "".join(
+        f'<div style="{_FONT}font-size:14px;color:#111827;line-height:1.5;'
+        f'padding:6px 0;border-bottom:1px solid #f3f4f6;">{it}</div>' for it in items)
+    return head + rows
+
+
+def _record_url(base_url: str | None, record_iri: str | None) -> str | None:
+    """A FortiSOAR UI deep-link for a record IRI (/api/3/<module>/<uuid> ->
+    <base>/modules/<module>/<uuid>), or None when there is no base URL or the
+    IRI is not a record path. `base_url` is the admin's ui_base_url config."""
+    if not base_url or not record_iri:
+        return None
+    parts = [p for p in str(record_iri).split("/") if p]
+    if len(parts) >= 4 and parts[0] == "api":
+        return f"{base_url.rstrip('/')}/modules/{parts[-2]}/{parts[-1]}"
+    return None
+
+
+def render_html(d: dict, base_url: str | None = None) -> str:
+    """The digest as email-friendly HTML. Same content as render_text. When
+    `base_url` is set, each case name links to its record in the FortiSOAR UI."""
+    import html as _h
+    esc = _h.escape
+
+    def _name(c):
+        """The case name, escaped, linked to its record when base_url is set."""
+        label = esc(c["record_name"] or "Unnamed case")
+        url = _record_url(base_url, c.get("record_iri"))
+        if url:
+            return (f'<a href="{esc(url)}" style="color:#2563eb;'
+                    f'text-decoration:none;">{label}</a>')
+        return label
+
+    h, w, n, wh, hu = d["handled"], d["waiting"], d["notable"], d["would_help"], d["hunts"]
+
+    handled = [
+        f"Triaged <b>{_n(h['triaged'], 'case')}</b>: {h['handled']} handled, "
+        f"{h['closed']} closed for you, {h['sent_to_you']} sent to you.",
+        f"Grouped {_n(h['grouped'], 'related alert')} under a lead case; "
+        f"{h['deferred']} held back by the storm cap.",
+        f"{_n(h['would_have_acted'], 'case')} where it would have acted if allowed; "
+        f"{h['reopened']} closed, then reopened.",
+    ]
+
+    waiting = []
+    for c in w["cases"]:
+        why = (f' <span style="color:#6b7280;">&mdash; {esc(c["reasons"][0])}</span>'
+               if c["reasons"] else "")
+        waiting.append(f'{_prio_badge(c["priority"])}{_name(c)}{why}')
+    if w["total"] > len(w["cases"]):
+        waiting.append(f'<span style="color:#6b7280;">and '
+                       f'{w["total"] - len(w["cases"])} more.</span>')
+
+    notable = []
+    for c in n["cases"]:
+        conf = (f", {round(c['confidence'] * 100)}% confident"
+                if c["confidence"] is not None else "")
+        notable.append(f'{_name(c)}: <b>{esc(str(c["verdict"]))}</b>{conf}')
+
+    help_items = [f'{esc(i["problem"])}: would have helped '
+                  f'{_n(i["cases"], "uncertain case")}.' for i in wh["items"]]
+    help_empty = (f"No missing or failing source held back "
+                  f"{_n(wh['uncertain'], 'uncertain case')}."
+                  if wh["uncertain"] else "No uncertain cases.")
+
+    hunts = [f"{_n(hu['runs'], 'run')}: {hu['findings']} found something, "
+             f"{hu['quiet']} quiet, {hu['inconclusive']} inconclusive, "
+             f"{hu['failed']} failed."]
+    for f in hu["cases"]:
+        hunts.append(f'{esc(f["hunt"])}: {esc(f["summary"] or "a finding")}')
+
+    return "".join([
+        f'<div style="{_FONT}max-width:640px;margin:0 auto;padding:8px 4px;'
+        f'color:#111827;background:#ffffff;">',
+        f'<div style="{_FONT}font-size:18px;font-weight:700;margin:0 0 2px;">'
+        f'{esc(d["subject"])}</div>',
+        _section("What the assistant handled", handled),
+        _section(f"Waiting for you ({w['total']})", waiting, "Nothing is waiting on you."),
+        _section(f"Notable verdicts ({n['total']})", notable,
+                 "No confirmed or suspicious verdicts."),
+        _section("Would help most", help_items, help_empty),
+        _section("Scheduled hunts", hunts),
+        '</div>',
+    ])
+
+
 def shift_summary(config: dict, params: dict) -> dict:
     """The end-of-shift digest for the last `hours` (default 8), ending at
     `until` (epoch seconds; default now). Deterministic over stored data; the

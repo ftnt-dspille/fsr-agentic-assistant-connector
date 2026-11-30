@@ -54,7 +54,7 @@ def trigger_for(outcome: dict) -> str | None:
 
 
 def _dispatch(kind: str, ref: str, trigger_code: str, subject: str, body: str,
-              recipient: str) -> dict:
+              recipient: str, html: str | None = None) -> dict:
     from .ops_scheduling import _send_notification
     from .storage import default_storage
     storage = default_storage()
@@ -62,7 +62,7 @@ def _dispatch(kind: str, ref: str, trigger_code: str, subject: str, body: str,
     if nid is None:
         return {"sent": False, "status": "duplicate"}
     try:
-        res = _send_notification(subject, body, kind, ref, recipient)
+        res = _send_notification(subject, body, kind, ref, recipient, html=html)
     except Exception as e:  # noqa: BLE001 - a notification never fails the run
         res = {"ok": False, "error": {"code": "send_failed", "message": str(e)}}
     if res.get("ok") is False:
@@ -116,5 +116,8 @@ def notify_shift(config: dict, digest: dict) -> dict | None:
     if not notifications_enabled(config):
         return None
     ref = f"{int(digest['from'])}-{int(digest['to'])}"
+    from .ops_shift import render_html
+    base_url = str((config or {}).get("ui_base_url") or "").strip() or None
     return _dispatch("shift", ref, "shift", f"[Agentic Assistant] {digest['subject']}",
-                     digest["text"], _recipient(config))
+                     digest["text"], _recipient(config),
+                     html=render_html(digest, base_url=base_url))
