@@ -67,8 +67,8 @@ def _forward_manual_input(input_id: str, decision: str,
     try:
         # Retrieve WITHOUT owners (the path that returns options on-box) to get the
         # response buttons + the paused step's ids.
-        full = mi.retrieve(iid, typed=False)
-        full = full if isinstance(full, dict) else {}
+        full = mi.retrieve(iid)
+        full = full.model_dump(by_alias=True, exclude_unset=True) if hasattr(full, "model_dump") else full
         options = (full.get("response_mapping") or {}).get("options") or []
         if option and options:
             # The analyst pressed a specific button. Honour it exactly; never

@@ -889,7 +889,7 @@ def _gate_for_run(fsr, task_id: str, retries: int = 10, delay: float = 2.0):
         return None
     for _ in range(retries):
         try:
-            rows = mi.pending_for_run(task_id, typed=False)
+            rows = mi.pending_for_run(task_id)
         except Exception:  # noqa: BLE001 -- transport hiccup; retry
             rows = []
         if rows:
