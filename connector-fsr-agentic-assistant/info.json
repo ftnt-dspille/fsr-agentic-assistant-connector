@@ -291,6 +291,17 @@
         "value": false
       },
       {
+        "name": "comment_on_escalation",
+        "title": "Comment On The Record When Escalating",
+        "type": "checkbox",
+        "tooltip": "When on, an unattended auto-triage that leaves a record pending on an analyst (needs review, or an action waiting for approval) also adds a comment to that record saying what needs attention. Off by default (it writes to the record).",
+        "description": "Add a comment to the record when an unattended run leaves it pending on an analyst.",
+        "visible": true,
+        "editable": true,
+        "required": false,
+        "value": false
+      },
+      {
         "name": "notification_recipient",
         "title": "Notification Recipient",
         "type": "text",

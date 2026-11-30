@@ -244,6 +244,69 @@ def _notify_escalation(card: dict, session_id: str, target: str) -> str:
     return sent.get("skipped") or sent.get("channel") or "unknown"
 
 
+def _comment_on_escalation_enabled(config: dict) -> bool:
+    """The comment_on_escalation config (off by default). It writes to the
+    record, so it is opt-in and separate from the notify toggle."""
+    v = (config or {}).get("comment_on_escalation")
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "on")
+    return bool(v)
+
+
+_MODULE_LABEL = {"alerts": "alert", "incidents": "incident", "cases": "case",
+                 "indicators": "indicator"}
+
+
+def _escalation_comment_html(card: dict) -> str:
+    """The on-record comment for an escalation: what is pending, in the words a
+    reviewer reads (no tool names, ids or JSON). `content` is HTML."""
+    import html as _h
+    rec = card.get("record") or {}
+    raw = str(rec.get("module") or "")
+    # the module name is plural ("alerts"); read it as a singular noun
+    label = _MODULE_LABEL.get(raw) or (raw[:-1] if raw.endswith("s") else raw) or "record"
+    module = _h.escape(label)
+    reasons = card.get("reasons") or ["It needs your review."]
+    items = "".join(f"<li>{_h.escape(r)}</li>" for r in reasons)
+    return (f"<p><b>Agentic Assistant</b> needs your attention on this {module}.</p>"
+            f"<ul>{items}</ul>"
+            "<p>Review it in the Agentic Assistant Monitor, Pending tab.</p>")
+
+
+def _comment_on_escalation(config: dict, iri: str, card: dict,
+                           session_id: str) -> str:
+    """When comment_on_escalation is on, add a comment to the escalated record
+    saying what is pending (needs review, or an action waiting for approval).
+    A deterministic post-turn annotation, not an agent action -- the config is
+    the gate, so no HITL. Idempotent per session (claim-once), and a failure
+    never fails triage. Returns the status: 'off', 'no_record', 'duplicate',
+    'no_runtime', 'commented', or 'comment_failed: ...'."""
+    if not _comment_on_escalation_enabled(config):
+        return "off"
+    parts = [p for p in str(iri or "").split("/") if p]
+    if len(parts) < 4 or parts[0] != "api":
+        return "no_record"
+    module = parts[-2]
+    from .storage import default_storage
+    storage = default_storage()
+    nid = storage.claim_notification("esc_comment", session_id, "escalation",
+                                     f"comment:{iri}")
+    if nid is None:
+        return "duplicate"
+    mr, err = _require_transport("the comment needs the FortiSOAR runtime")
+    if err:
+        storage.finish_notification(nid, "skipped", None, "no_runtime")
+        return "no_runtime"
+    try:
+        mr("/api/3/comments", "POST",
+           body={"content": _escalation_comment_html(card), module: iri})
+    except Exception as e:  # noqa: BLE001 -- a comment never fails triage
+        storage.finish_notification(nid, "failed", "comment", str(e)[:200])
+        return f"comment_failed: {e}"
+    storage.finish_notification(nid, "sent", "comment", module)
+    return "commented"
+
+
 # ---- phase E: the policy acts (auto-triage only) ---------------------------
 #
 # A card the turn staged carries the policy's decision (framework autonomy).
@@ -683,6 +746,9 @@ def auto_triage(config: dict, params: dict) -> dict:
         out["priority"] = card["priority"]
         if own_target or not notifications_enabled(config):
             out["notified"] = _notify_escalation(card, session_id, own_target)
+        commented = _comment_on_escalation(config, iri, card, session_id)
+        if commented != "off":
+            out["commented"] = commented
     if not own_target:
         sent = notify_turn(config, kind="auto_triage", name=str(record.get("name") or iri),
                            session_id=session_id, outcome=outcome)
