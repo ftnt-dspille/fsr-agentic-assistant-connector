@@ -159,17 +159,40 @@ def _prio_badge(prio: str | None) -> str:
             f'margin-right:8px;">{_h.escape(prio)}</span>')
 
 
+# Palette: a FortiSOAR-red header band, ink text on a white card, muted labels.
+_ACCENT = "#da2821"
+_INK = "#111827"
+_MUTE = "#6b7280"
+_LINE = "#eef0f3"
+
+
+def _hdr(title: str) -> str:
+    return (f'<div style="{_FONT}font-size:12px;font-weight:700;text-transform:uppercase;'
+            f'letter-spacing:.06em;color:{_MUTE};margin:24px 0 8px;">{title}</div>')
+
+
+def _row(inner: str) -> str:
+    return (f'<div style="{_FONT}font-size:14px;color:{_INK};line-height:1.5;'
+            f'padding:8px 0;border-bottom:1px solid {_LINE};">{inner}</div>')
+
+
 def _section(title: str, items: list[str], empty: str | None = None) -> str:
-    head = (f'<div style="{_FONT}font-size:12px;font-weight:600;text-transform:uppercase;'
-            f'letter-spacing:.05em;color:#6b7280;margin:22px 0 6px;'
-            f'border-bottom:1px solid #e5e7eb;padding-bottom:5px;">{title}</div>')
     if not items:
-        return head + (f'<div style="{_FONT}font-size:14px;color:#9ca3af;'
-                       f'padding:5px 0;">{empty or "Nothing to report."}</div>')
-    rows = "".join(
-        f'<div style="{_FONT}font-size:14px;color:#111827;line-height:1.5;'
-        f'padding:6px 0;border-bottom:1px solid #f3f4f6;">{it}</div>' for it in items)
-    return head + rows
+        return _hdr(title) + (f'<div style="{_FONT}font-size:14px;color:#9ca3af;'
+                              f'padding:8px 0;">{empty or "Nothing to report."}</div>')
+    return _hdr(title) + "".join(_row(it) for it in items)
+
+
+def _verdict_pill(verdict: str | None, confidence: float | None) -> str:
+    import html as _h
+    v = str(verdict or "").lower()
+    color = ("#b91c1c" if "true positive" in v
+             else "#c2410c" if "suspicious" in v else "#4b5563")
+    txt = _h.escape(str(verdict or "verdict"))
+    if confidence is not None:
+        txt += f" &middot; {round(confidence * 100)}%"
+    return (f'<span style="{_FONT}display:inline-block;font-size:11px;font-weight:700;'
+            f'color:#ffffff;background:{color};border-radius:10px;padding:2px 9px;">{txt}</span>')
 
 
 def _record_url(base_url: str | None, record_iri: str | None) -> str | None:
@@ -185,8 +208,10 @@ def _record_url(base_url: str | None, record_iri: str | None) -> str | None:
 
 
 def render_html(d: dict, base_url: str | None = None) -> str:
-    """The digest as email-friendly HTML. Same content as render_text. When
-    `base_url` is set, each case name links to its record in the FortiSOAR UI."""
+    """The digest as email-friendly HTML. Same content as render_text, laid out
+    with a header band, the handled numbers as stat tiles, a verdict pill and a
+    footer button. When `base_url` is set, each case name links to its record in
+    the FortiSOAR UI and the footer button opens the Monitor."""
     import html as _h
     esc = _h.escape
 
@@ -199,31 +224,38 @@ def render_html(d: dict, base_url: str | None = None) -> str:
                     f'text-decoration:none;">{label}</a>')
         return label
 
+    def _tile(num, label, color=_INK):
+        return (f'<td width="25%" style="{_FONT}text-align:center;padding:10px 6px;'
+                f'background:#f8fafc;border:1px solid {_LINE};border-radius:8px;">'
+                f'<div style="{_FONT}font-size:24px;font-weight:800;color:{color};'
+                f'line-height:1;">{num}</div>'
+                f'<div style="{_FONT}font-size:11px;color:{_MUTE};margin-top:4px;'
+                f'text-transform:uppercase;letter-spacing:.04em;">{label}</div></td>')
+
     h, w, n, wh, hu = d["handled"], d["waiting"], d["notable"], d["would_help"], d["hunts"]
 
-    handled = [
-        f"Triaged <b>{_n(h['triaged'], 'case')}</b>: {h['handled']} handled, "
-        f"{h['closed']} closed for you, {h['sent_to_you']} sent to you.",
-        f"Grouped {_n(h['grouped'], 'related alert')} under a lead case; "
-        f"{h['deferred']} held back by the storm cap.",
-        f"{_n(h['would_have_acted'], 'case')} where it would have acted if allowed; "
-        f"{h['reopened']} closed, then reopened.",
-    ]
+    stats = (f'<table role="presentation" width="100%" cellspacing="8" cellpadding="0" '
+             f'style="margin:6px 0 2px;border-collapse:separate;"><tr>'
+             f'{_tile(h["triaged"], "Triaged")}'
+             f'{_tile(h["sent_to_you"], "Sent to you", _ACCENT)}'
+             f'{_tile(h["closed"], "Closed")}'
+             f'{_tile(h["reopened"], "Reopened")}</tr></table>')
+    handled_note = (f'Grouped {_n(h["grouped"], "related alert")} under a lead case; '
+                    f'{h["deferred"]} held back by the storm cap. '
+                    f'{_n(h["would_have_acted"], "case")} where it would have acted '
+                    f'if allowed.')
 
     waiting = []
     for c in w["cases"]:
-        why = (f' <span style="color:#6b7280;">&mdash; {esc(c["reasons"][0])}</span>'
+        why = (f' <span style="color:{_MUTE};">&mdash; {esc(c["reasons"][0])}</span>'
                if c["reasons"] else "")
         waiting.append(f'{_prio_badge(c["priority"])}{_name(c)}{why}')
     if w["total"] > len(w["cases"]):
-        waiting.append(f'<span style="color:#6b7280;">and '
+        waiting.append(f'<span style="color:{_MUTE};">and '
                        f'{w["total"] - len(w["cases"])} more.</span>')
 
-    notable = []
-    for c in n["cases"]:
-        conf = (f", {round(c['confidence'] * 100)}% confident"
-                if c["confidence"] is not None else "")
-        notable.append(f'{_name(c)}: <b>{esc(str(c["verdict"]))}</b>{conf}')
+    notable = [f'{_name(c)} &nbsp;{_verdict_pill(c["verdict"], c["confidence"])}'
+               for c in n["cases"]]
 
     help_items = [f'{esc(i["problem"])}: would have helped '
                   f'{_n(i["cases"], "uncertain case")}.' for i in wh["items"]]
@@ -237,18 +269,36 @@ def render_html(d: dict, base_url: str | None = None) -> str:
     for f in hu["cases"]:
         hunts.append(f'{esc(f["hunt"])}: {esc(f["summary"] or "a finding")}')
 
+    subject = str(d["subject"])
+    date_range = subject.split(": ", 1)[1] if ": " in subject else subject
+    footer = ""
+    if base_url:
+        footer = (f'<div style="padding:22px 0 4px;"><a href="{esc(base_url.rstrip("/"))}" '
+                  f'style="{_FONT}display:inline-block;background:{_INK};color:#ffffff;'
+                  f'text-decoration:none;font-size:13px;font-weight:600;padding:10px 18px;'
+                  f'border-radius:8px;">Open the Monitor &rarr;</a></div>')
+
     return "".join([
-        f'<div style="{_FONT}max-width:640px;margin:0 auto;padding:8px 4px;'
-        f'color:#111827;background:#ffffff;">',
-        f'<div style="{_FONT}font-size:18px;font-weight:700;margin:0 0 2px;">'
-        f'{esc(d["subject"])}</div>',
-        _section("What the assistant handled", handled),
+        f'<div style="{_FONT}background:#f3f4f6;padding:24px 12px;">',
+        f'<div style="{_FONT}max-width:640px;margin:0 auto;background:#ffffff;'
+        f'border:1px solid {_LINE};border-radius:12px;overflow:hidden;">',
+        f'<div style="{_FONT}background:{_ACCENT};padding:16px 20px;">'
+        f'<div style="{_FONT}font-size:11px;font-weight:700;letter-spacing:.1em;'
+        f'color:#ffd9d6;text-transform:uppercase;">FortiSOAR Agentic Assistant</div>'
+        f'<div style="{_FONT}font-size:18px;font-weight:800;color:#ffffff;'
+        f'margin-top:3px;">Shift summary</div>'
+        f'<div style="{_FONT}font-size:13px;color:#ffe3e1;margin-top:2px;">'
+        f'{esc(date_range)}</div></div>',
+        '<div style="padding:8px 20px 20px;">',
+        _hdr("What the assistant handled"), stats,
+        f'<div style="{_FONT}font-size:13px;color:{_MUTE};padding-top:8px;">{handled_note}</div>',
         _section(f"Waiting for you ({w['total']})", waiting, "Nothing is waiting on you."),
         _section(f"Notable verdicts ({n['total']})", notable,
                  "No confirmed or suspicious verdicts."),
         _section("Would help most", help_items, help_empty),
         _section("Scheduled hunts", hunts),
-        '</div>',
+        footer,
+        '</div></div></div>',
     ])
 
 

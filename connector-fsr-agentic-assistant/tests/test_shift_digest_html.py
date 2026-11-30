@@ -71,11 +71,13 @@ def test_render_html_has_sections_as_markup(mod):
     d = _digest(waiting_cases=[_case("A waiting case", "P2", ["needs review"])])
     html = mod.render_html(d)
     assert "<div" in html                      # real markup, not newline-dependent
-    for section in ("Shift summary: A to B", "What the assistant handled",
+    assert "Shift summary" in html and "A to B" in html   # header band + date range
+    for section in ("What the assistant handled",
                     "Waiting for you (1)", "Notable verdicts (0)",
                     "Would help most", "Scheduled hunts"):
         assert section in html, section
     assert ">P2<" in html                       # the priority badge
+    assert "Triaged" in html and "Sent to you" in html    # the stat tiles
 
 
 def test_render_html_escapes_record_names(mod):
@@ -100,13 +102,14 @@ def test_case_name_links_to_record_with_base_url(mod):
     linked = mod.render_html(d, base_url="https://soar.example.com/")
     assert 'href="https://soar.example.com/modules/alerts/abc-123"' in linked
     assert ">Linked case</a>" in linked
-    # no base url -> no link
+    # no base url -> the case name is not a link (no record link, no footer button)
     plain = mod.render_html(d)
     assert "<a href" not in plain
     assert "Linked case" in plain
-    # base url but junk IRI -> name stays plain
+    # base url but junk IRI -> the case name stays plain (the footer button is the
+    # only link, so check the NAME specifically, not "<a href" anywhere)
     d2 = _digest(waiting_cases=[_case("No iri case", "P2", iri="")])
-    assert "<a href" not in mod.render_html(d2, base_url="https://soar.example.com")
+    assert ">No iri case</a>" not in mod.render_html(d2, base_url="https://soar.example.com")
 
 
 def test_email_body_is_html_slack_keeps_text(mod):
