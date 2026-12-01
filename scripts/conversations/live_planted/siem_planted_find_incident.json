@@ -8,7 +8,7 @@
     "Live-only: finds a SIEM incident the event generator raised. The ask names the subject (the SharpLdapWhoami hacking tool), never the per-run token, so the token can only reach the answer through a SIEM tool result: the incident's host name carries it. The agent's SIEM tool searches events (a host match is exact, a raw query can use CONTAIN and select the process name), so the ask names the tool and asks which host, not the host. An AdFind incident on the same build host and a Dsquery incident on another host carry other tokens and must not be shown. Graded by planted_token and planted_not_shown, the same checks as the ticket rows."
   ],
   "steps": [
-    {"user": "Search the FortiSIEM events from the last couple of hours: which host ran the SharpLdapWhoami hacking tool, and what does the event say?"}
+    {"user": "Search the FortiSIEM events from the last couple of hours: which host ran the SharpLdapWhoami hacking tool, and what does it say?"}
   ],
   "expect": {
     "planted_token": {"labels": ["needle"]},
