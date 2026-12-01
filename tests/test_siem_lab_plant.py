@@ -12,7 +12,6 @@ offset puts the event in the past); the shipped scenario plants, reads back thro
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import sys
 import time
