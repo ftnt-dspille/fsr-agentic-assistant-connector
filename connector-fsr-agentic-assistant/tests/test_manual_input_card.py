@@ -281,6 +281,30 @@ def test_forward_manual_input_retrieves_then_resumes(ops, monkeypatch):
                       "input": vals}
 
 
+class _ModelRecord:
+    """A pyfsr model object: attribute-free here, but dumps like one."""
+    def __init__(self, data):
+        self._d = data
+
+    def model_dump(self, by_alias=False, exclude_unset=False):
+        return dict(self._d)
+
+
+class _NoTypedMI(_StubMI):
+    """The newer pyfsr: `typed=` is gone (one return type per method), and retrieve
+    returns the model. Passing `typed=` raises TypeError, which the old call path hit."""
+    def retrieve(self, input_id, *, owners=None, unauthenticated_input=False):
+        return _ModelRecord(super().retrieve(input_id, owners=owners))
+
+
+def test_forward_manual_input_works_without_the_typed_kwarg(ops, monkeypatch):
+    mi = _NoTypedMI()
+    _patch_live_client(monkeypatch, _StubClient(mi))
+    out = ops._forward_manual_input("126", "approve", {"x": 1})
+    assert out.get("forwarded") is True, out
+    assert [c["op"] for c in mi.calls] == ["retrieve", "resume"]
+
+
 def test_forward_manual_input_no_options_degrades(ops, monkeypatch):
     mi = _StubMI(options=[])  # retrieve returns no buttons
     _patch_live_client(monkeypatch, _StubClient(mi))
