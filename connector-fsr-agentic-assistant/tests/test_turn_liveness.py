@@ -284,13 +284,21 @@ def test_heartbeat_logs_a_failing_turn_once_per_streak(tmp_path, monkeypatch):
         return real(path)
 
     monkeypatch.setattr(S, "_closing", _flaky)
+    def _until(cond, secs=10.0):
+        # Wait for the heartbeat thread by condition, not by a guessed sleep: under
+        # load it can miss a fixed window and the test failed on CI for that alone.
+        end = time.monotonic() + secs
+        while time.monotonic() < end and not cond():
+            time.sleep(0.02)
+        return cond()
+
+    mine = lambda: [m for m in seen if f"{sid}/{turn}" in m]  # noqa: E731
     registry.add(st.db_path, sid, turn)
-    time.sleep(0.5)
+    assert _until(lambda: mine()), seen
+    time.sleep(0.3)                                  # several more beats: still one line per streak
     # Still tracked (a locked DB is transient), logged once, not every beat.
     assert (str(st.db_path), sid, turn) in registry._turns
-    assert [m for m in seen if f"{sid}/{turn}" in m] == [
-        f"turn heartbeat {sid}/{turn}: database is locked"], seen
+    assert mine() == [f"turn heartbeat {sid}/{turn}: database is locked"], seen
     broken["on"] = False
-    time.sleep(0.3)
-    assert (str(st.db_path), sid, turn) not in registry._failing
+    assert _until(lambda: (str(st.db_path), sid, turn) not in registry._failing)
     registry.discard(st.db_path, sid, turn)
