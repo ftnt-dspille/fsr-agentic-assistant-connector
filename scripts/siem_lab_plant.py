@@ -19,6 +19,17 @@ names (`build-07`) is still a prefix of it. The token never appears in a questio
 SharpLdapWhoami Execution", `adfind` raises "PUA - AdFind Suspicious Execution",
 `dsquery` raises "Domain Trust Discovery Via Dsquery".
 Python 3.7+ and the standard library only (the collector's own interpreter).
+
+One-time lab setup (nothing below is tracked):
+  1. Copy this file to /opt/siem_lab_plant.py on a collector that reports to the
+     supervisor the FortiSIEM connector config reads (chmod 755).
+  2. On the FortiSOAR box, create an `ssh` connector configuration named
+     `fsm-collector-120` (host, port and root credentials of that collector).
+  3. Check it: run_remote_command with cmd `python3 /opt/siem_lab_plant.py
+     sharpldap <host> <token> --print` returns the line.
+The scenario's incident rules (SharpLdapWhoami, AdFind, Dsquery) must be enabled
+on the supervisor; a rule that is off raises nothing and the gate reports the
+needle as never readable.
 """
 from __future__ import annotations
 
