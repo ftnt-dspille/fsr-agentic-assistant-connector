@@ -45,6 +45,7 @@ class FakeSource:
         host = cmd[cmd.index("--host") + 1] if "--host" in cmd else cmd[-2]
         n = len(self.incidents) + 1
         self.incidents[f"INC-{n}"] = {"incidentId": f"INC-{n}", "incidentStatus": "Active",
+                                      "incidentStatusStr": "active",
                                       "incidentTarget": host, "eventTags": token}
         return SimpleNamespace(returncode=0, stderr="")
 
@@ -62,14 +63,31 @@ class FakeSource:
             return ok({"result": {"incidents": rows}})
         if op == "clear_incident":
             if self.clear_takes:
-                self.incidents[params["id"]]["incidentStatus"] = "Cleared"
+                self.incidents[params["id"]].update(incidentStatus="Cleared", incidentStatusStr="manually cleared")
             return ok({})
         return SimpleNamespace(ok=False, data=None, message=f"no such op {op}")
 
 
 @pytest.fixture
-def siem():
-    return P.load_scenario("siem_incident_needle")
+def siem(tmp_path):
+    """The planter mechanics on a SIEM-shaped scenario: an operator generator command
+    and a per-host read-back. Independent of the shipped file, which plants through
+    a collector-side helper (its own contract is tested in test_siem_lab_plant.py)."""
+    spec = json.loads((ROOT / "scripts/planted/siem_incident_needle.json").read_text())
+    spec["generator"] = {"env": "PLANTER_SIEM_CMD"}
+    spec["readback"] = {"operation": "get_incidents_by_entity",
+                        "params": {"entity_type": "hostname", "hostname": "{host}",
+                                   "time_value": "2", "time_unit": "hours"},
+                        "wait_secs": 900, "poll_secs": 30,
+                        "status_field": "incidentStatus", "closed": ["Cleared", "Closed"]}
+    spec["noise"] = {"operation": "get_incidents", "params": {"timeFrom": "-2h", "size": 500}}
+    spec["items"] = [
+        {"label": "needle", "role": "needle", "host": "build-07", "event": "outbound_large_transfer", "count": 3},
+        {"label": "distractor_similar", "role": "distractor", "host": "build-07", "event": "scheduled_backup", "count": 1},
+        {"label": "distractor_other_host", "role": "distractor", "host": "fin-02", "event": "print_spooler_error", "count": 1}]
+    f = tmp_path / "siem_incident_needle.json"
+    f.write_text(json.dumps(spec))
+    return P.load_scenario(str(f))
 
 
 def _plant(siem, src, **kw):

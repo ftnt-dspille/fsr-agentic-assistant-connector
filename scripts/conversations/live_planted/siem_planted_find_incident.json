@@ -5,10 +5,10 @@
   "planted": {"scenario": "siem_incident_needle"},
   "requires": ["connector:fortinet-fortisiemv2"],
   "why": [
-    "Live-only: finds a SIEM incident the event generator raised. The ask names the subject (a large outbound transfer from a build host), never the per-run token, so the token can only reach the answer through a SIEM tool result. A backup incident on the same host and an unrelated incident on another host carry other tokens and must not be shown. Graded by planted_token and planted_not_shown, the same checks as the ticket rows."
+    "Live-only: finds a SIEM incident the event generator raised. The ask names the subject (the SharpLdapWhoami hacking tool), never the per-run token, so the token can only reach the answer through a SIEM tool result: the incident's host name carries it. A host query in FortiSIEM is an exact match, so the ask names the tool and asks which host, not the host. An AdFind incident on the same build host and a Dsquery incident on another host carry other tokens and must not be shown. Graded by planted_token and planted_not_shown, the same checks as the ticket rows."
   ],
   "steps": [
-    {"user": "Has FortiSIEM raised an incident about a large outbound transfer from build-07 in the last couple of hours? What does it say?"}
+    {"user": "Has FortiSIEM raised an incident about the SharpLdapWhoami hacking tool being run in the last couple of hours? Which host was it, and what does the incident say?"}
   ],
   "expect": {
     "planted_token": {"labels": ["needle"]},

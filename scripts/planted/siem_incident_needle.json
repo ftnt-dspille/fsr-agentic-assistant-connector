@@ -4,28 +4,39 @@
  "connector": "fortinet-fortisiemv2",
  "why": [
   "One SIEM incident the agent should find, plus distractors that look related.",
-  "Raised by the lab event generator (the command comes from $PLANTER_SIEM_CMD,",
-  "set in a gitignored env file), then read back through the connector the agent",
-  "uses. {token} is a per-run random token the generator writes into an event",
-  "field; it never appears in a row's user message, so it can only reach the",
-  "answer through a tool result. Operation names come from the connector's",
-  "info.json; parameter shapes for readback, cleanup and noise and the",
-  "generator's event names are confirmed by the first live run."
+  "The needle is a SharpLdapWhoami execution (an LDAP recon tool) on a build host;",
+  "the similar distractor is an AdFind execution on the same host, the other-host",
+  "distractor is a Dsquery trust discovery on another host. Each is a real incident",
+  "raised by the collector-side helper scripts/siem_lab_plant.py, run through an ssh",
+  "connector configuration on the box (nothing about the collector is tracked).",
+  "The helper names the incident host `<host>-<token>.example.com`: the per-run token",
+  "reaches the incident title and host name the connector returns, and never appears",
+  "in a row's user message, so it can only reach the answer through a tool result.",
+  "A host query is an exact match, so the read-back lists recent incidents and keeps",
+  "the ones that carry the token. The ssh configuration and the helper's install path",
+  "are set up once per lab (see the helper's docstring)."
  ],
- "generator": {"env": "PLANTER_SIEM_CMD"},
+ "generator": {
+  "via": "connector",
+  "connector": "ssh",
+  "config": "fsm-collector-120",
+  "operation": "run_remote_command",
+  "params": {"cmd": "python3 /opt/siem_lab_plant.py {event} {host} {token}"}
+ },
  "readback": {
-  "operation": "get_incidents_by_entity",
-  "params": {"entity_type": "hostname", "hostname": "{host}", "time_value": "2", "time_unit": "hours"},
-  "wait_secs": 900,
-  "poll_secs": 30,
-  "status_field": "incidentStatus",
-  "closed": ["Cleared", "Closed"]
+  "operation": "get_incidents",
+  "params": {"timeFrom": "{since}", "timeTo": "{now}", "size": 500},
+  "window_hours": 2,
+  "wait_secs": 300,
+  "poll_secs": 20,
+  "status_field": "incidentStatusStr",
+  "closed": ["manually cleared", "system cleared", "auto cleared"]
  },
  "cleanup": {"operation": "clear_incident", "params": {"id": "{id}", "comment_text": "planted test incident, cleared by cleanup"}},
- "noise": {"operation": "get_incidents", "params": {"timeFrom": "-2h", "size": 500}},
+ "noise": {"operation": "get_incidents", "params": {"timeFrom": "{since}", "timeTo": "{now}", "size": 500}},
  "items": [
-  {"label": "needle", "role": "needle", "host": "build-07", "event": "outbound_large_transfer", "count": 3},
-  {"label": "distractor_similar", "role": "distractor", "host": "build-07", "event": "scheduled_backup", "count": 1},
-  {"label": "distractor_other_host", "role": "distractor", "host": "fin-02", "event": "print_spooler_error", "count": 1}
+  {"label": "needle", "role": "needle", "host": "build-07", "event": "sharpldap"},
+  {"label": "distractor_similar", "role": "distractor", "host": "build-07", "event": "adfind"},
+  {"label": "distractor_other_host", "role": "distractor", "host": "fin-02", "event": "dsquery"}
  ]
 }
