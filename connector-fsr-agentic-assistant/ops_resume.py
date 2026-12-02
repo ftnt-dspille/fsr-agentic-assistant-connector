@@ -1130,9 +1130,10 @@ def _resume_persona_offer_accept(config: dict, params: dict, storage) -> dict:
     errors = [i for i in validate_persona_record(
         rec, known_tools=persona_author.default_known_tools()) if i.level == "error"]
     if not module or errors:
+        # Plain words only: a lint finding names tool ids and JSON paths.
         why = ("I couldn't tell which module this persona is for" if not module
-               else "the draft had problems I couldn't save: "
-               + "; ".join(f"{i.field} ({i.message})" for i in errors))
+               else "the draft asked for an ability I don't offer, or was "
+               "missing its instructions. Ask me to draft it again")
         return _offer_end_turn(
             session_id, [_text(f"I didn't save the persona -- {why}.")],
             saved=False, code="invalid_persona")

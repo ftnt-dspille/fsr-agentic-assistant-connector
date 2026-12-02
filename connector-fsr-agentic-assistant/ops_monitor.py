@@ -250,7 +250,12 @@ def _row(case: dict, analyst: str | None) -> dict:
     record_card = (esc or {}).get("record") or {}
     verdict = _verdict(case["frames"], esc)
     vcard = _verdict_card(case["frames"], esc) or {}
-    iri = _record_iri(sid) or record_card.get("iri")
+    hunt_name = case.get("hunt_name")
+    iri = (case.get("case_iri") if hunt_name else None) \
+        or _record_iri(sid) or record_card.get("iri")
+    if hunt_name and esc is None and kind == "none":
+        # A case a scheduled hunt filed waits for an analyst like an escalation.
+        action, kind = "Sent to you", "escalated"
 
     if closed and undone:
         bucket = "reopened"
@@ -279,9 +284,12 @@ def _row(case: dict, analyst: str | None) -> dict:
         "group_size": case["group_size"],
         "rule_id": rule,
         "feedback": _feedback_view(case["feedback"], analyst),
+        # Where an unattended case came from; None for ordinary auto-triage.
+        "origin": f"Scheduled hunt: {hunt_name}" if hunt_name else None,
     }
     # Kept for the aggregates, stripped before the row leaves.
     row["_closed"] = closed
+    row["_hunt"] = bool(hunt_name)
     row["_detection"] = detection if isinstance(detection, dict) else None
     row["_undone"] = undone
     row["_uncertain"] = vcard.get("disposition") == "needs_more_info"
@@ -299,7 +307,8 @@ def _live_reopen_and_names(rows: list[dict], mr: Any, check_status: bool) -> Non
     the record's own. A failed read changes nothing."""
     reads = 0
     for row in rows:   # newest first
-        needs_status = check_status and row["_closed"] and not row["_undone"]
+        needs_status = check_status and not row["_undone"] and (
+            row["_closed"] or (row["_hunt"] and row["bucket"] == "needs_you"))
         if not (needs_status or (row["record_name"] is None)):
             continue
         if mr is None or reads >= _MAX_STATUS_READS or not row["record_iri"]:
@@ -313,7 +322,12 @@ def _live_reopen_and_names(rows: list[dict], mr: Any, check_status: bool) -> Non
             if row["record_name"] is None and rec.get("name"):
                 row["record_name"] = rec["name"]
             status = _picklist_text(rec.get("status"))
-            if needs_status and status and not _is_closed_status(status):
+            if needs_status and row["_hunt"]:
+                # A hunt's case is handled once someone closes it.
+                if status and _is_closed_status(status):
+                    row["bucket"] = "handled"
+                    row["action"], row["action_kind"] = "Case closed", "taken"
+            elif needs_status and status and not _is_closed_status(status):
                 row["bucket"] = "reopened"
                 row["_live_reopen"] = True
                 row["undoable"] = False
@@ -614,6 +628,9 @@ def monitor_feedback(config: dict, params: dict) -> dict:
     session_id = f"auto:{parts[-2]}:{parts[-1]}"
     from .storage import default_storage
     storage = default_storage()
+    if storage.get_session_initiator(session_id) is None:
+        # A case a scheduled hunt filed is rated against the hunt run's session.
+        session_id = storage.hunt_session_for_case(str(record)) or session_id
     if storage.get_session_initiator(session_id) is None:
         return _err("not_found", "The assistant has not triaged that record.")
     rule = storage.session_policy_rule(session_id)
