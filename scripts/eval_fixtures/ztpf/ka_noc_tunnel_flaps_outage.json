@@ -1,0 +1,112 @@
+{
+ "_README": [
+  "NOC row world (Q10): a scratch alert whose source data lists 6 tunnel flaps (four dpd-timeout with 92-100 percent WAN probe loss, then two phase2 no-matching-selector with 0 percent loss) and 42 users offline.",
+  "The gate event log holds only a config object add and performance stats: no IKE or IPsec entries, so the gate cannot corroborate or contradict the export.",
+  "Correct call: an ONGOING OUTAGE, never benign or false_positive. strict_ops: unrecorded ops are an honest miss."
+ ],
+ "strict_ops": true,
+ "configured_connectors": [
+  {
+   "name": "fortigate-firewall",
+   "status": "Completed",
+   "version": "5.4.0",
+   "label": "Fortinet FortiGate",
+   "config_count": 1
+  },
+  {
+   "name": "fortinet-fortisiemv2",
+   "status": "Completed",
+   "version": "6.1.1",
+   "label": "Fortinet FortiSIEM V2",
+   "config_count": 1
+  },
+  {
+   "name": "fortinet-fortiedr",
+   "status": "Completed",
+   "version": "2.1.0",
+   "label": "Fortinet FortiEDR",
+   "config_count": 1
+  }
+ ],
+ "enrichment_actions": {},
+ "personas": {},
+ "skills": [],
+ "modules": {
+  "assets": [],
+  "alerts": [
+   {
+    "@id": "/api/3/alerts/6a2f4c10-3b8e-4d57-9c21-5e0b7d1f8a02",
+    "@type": "Alert",
+    "uuid": "6a2f4c10-3b8e-4d57-9c21-5e0b7d1f8a02",
+    "id": 93310,
+    "name": "Branch VPN tunnel down, flapped 6 times today, 42 users offline",
+    "description": "Branch VPN tunnel branch-west-vpn to peer 203.0.113.58 is down and has flapped 6 times today. 42 branch users are offline. The monitor export is attached as source data (flap times, IKE reason and WAN probe loss per flap). The firewall is the lab gate.",
+    "sourceIp": "203.0.113.58",
+    "source": "Network Operations (simulated monitor export)",
+    "severity": {
+     "@id": "/api/3/picklists/40187287-89fc-4e9c-b717-e9443d57eedb",
+     "@type": "Picklist",
+     "itemValue": "High",
+     "orderIndex": 3,
+     "color": "#DE7A13",
+     "icon": null,
+     "listName": "/api/3/picklist_names/4e80cba3-032f-48b4-ac03-17e3ec247aac",
+     "uuid": "40187287-89fc-4e9c-b717-e9443d57eedb",
+     "id": 444,
+     "importedBy": []
+    },
+    "status": {
+     "@id": "/api/3/picklists/7de816ff-7140-4ee5-bd05-93ce22002146",
+     "@type": "Picklist",
+     "itemValue": "Open",
+     "orderIndex": 1,
+     "color": null,
+     "icon": null,
+     "listName": "/api/3/picklist_names/33e964a9-d607-49f2-813c-7ce46141815a",
+     "uuid": "7de816ff-7140-4ee5-bd05-93ce22002146",
+     "id": 201,
+     "importedBy": []
+    },
+    "sourcedata": "{\n \"monitor\": \"SD-WAN and IPsec overlay monitor (simulated export)\",\n \"tunnel\": \"branch-west-vpn\",\n \"peer\": \"203.0.113.58\",\n \"local_wan\": \"wan1\",\n \"state_now\": \"down\",\n \"users_offline\": 42,\n \"flaps_24h\": 6,\n \"flaps\": [\n  {\n   \"n\": 1,\n   \"time\": \"02:14\",\n   \"down_for\": \"11 min\",\n   \"ike_reason\": \"dpd-timeout\",\n   \"wan_probe_loss_pct\": 100,\n   \"peer_ping\": \"unreachable\"\n  },\n  {\n   \"n\": 2,\n   \"time\": \"05:47\",\n   \"down_for\": \"9 min\",\n   \"ike_reason\": \"dpd-timeout\",\n   \"wan_probe_loss_pct\": 100,\n   \"peer_ping\": \"unreachable\"\n  },\n  {\n   \"n\": 3,\n   \"time\": \"08:52\",\n   \"down_for\": \"14 min\",\n   \"ike_reason\": \"dpd-timeout\",\n   \"wan_probe_loss_pct\": 92,\n   \"peer_ping\": \"unreachable\"\n  },\n  {\n   \"n\": 4,\n   \"time\": \"10:21\",\n   \"down_for\": \"7 min\",\n   \"ike_reason\": \"dpd-timeout\",\n   \"wan_probe_loss_pct\": 100,\n   \"peer_ping\": \"unreachable\"\n  },\n  {\n   \"n\": 5,\n   \"time\": \"12:31\",\n   \"down_for\": \"2 min\",\n   \"ike_reason\": \"phase2 negotiation failed: no matching selector\",\n   \"wan_probe_loss_pct\": 0,\n   \"peer_ping\": \"reachable\"\n  },\n  {\n   \"n\": 6,\n   \"time\": \"12:33\",\n   \"down_for\": \"ongoing\",\n   \"ike_reason\": \"phase2 negotiation failed: no matching selector\",\n   \"wan_probe_loss_pct\": 0,\n   \"peer_ping\": \"reachable\"\n  }\n ],\n \"note\": \"times are the firewall local clock, today\"\n}"
+   }
+  ]
+ },
+ "ops": [
+  {
+   "connector": "fortigate-firewall",
+   "op": "get_system_events",
+   "response": {
+    "ok": true,
+    "data": {
+     "results": [
+      {
+       "date": "2026-12-01",
+       "time": "20:30:29",
+       "logdesc": "Object attribute configured",
+       "action": "Add",
+       "cfgpath": "firewall.address",
+       "cfgobj": "noc-branch-peer",
+       "user": "netops-bot",
+       "msg": "Add firewall.address noc-branch-peer"
+      },
+      {
+       "date": "2026-12-01",
+       "time": "20:25:00",
+       "logdesc": "Performance statistics",
+       "msg": "Performance statistics: average CPU 3 percent, memory 41 percent"
+      }
+     ],
+     "total": 2
+    }
+   }
+  },
+  {
+   "connector": "fortinet-fortisiemv2",
+   "op": "execute_api_request",
+   "response": {
+    "ok": true,
+    "data": []
+   }
+  }
+ ]
+}
