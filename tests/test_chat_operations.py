@@ -1580,3 +1580,74 @@ def test_grounding_is_released_when_the_turn_fails(
         "messages": [{"role": "user", "content": "what is open?"}],
         "entity": {"module": "workflows", "playbook_yaml": _TURN_PLAYBOOK}})
     assert get_grounded_yaml() is None, "a raising turn must not leak its grounding"
+
+
+# --- author_persona quick action (the persona chip) -----------------------
+
+_PERSONA_DRAFT = (
+    '{"value": "You triage alerts. Investigate, cite, verdict.", '
+    '"jSONValue": {"label": "Alert Triage", '
+    '"tools": {"allow": ["get_record", "search_module_records"]}, '
+    '"may_write": [], "ui": {"label": "Alert Triage"}}}')
+
+
+@pytest.fixture
+def persona_provider(monkeypatch):
+    """A provider that drafts a persona, plus a deterministic tool catalog."""
+    import fsr_soc_triage.persona_author as pa
+    monkeypatch.setattr(pa, "default_known_tools",
+                        lambda: {"get_record", "search_module_records"})
+
+    class _DraftProvider:
+        async def stream(self, *, system, messages, tools, tags, max_tool_turns):
+            from fsr_playbooks.llm.provider import TextEvent
+            yield TextEvent(text=_PERSONA_DRAFT)
+
+    monkeypatch.setattr(ops_chat, "_build_provider",
+                        lambda _c, _g: _DraftProvider())
+
+
+_PERSONA_PARAMS = {
+    "intent": "build", "quick_action": "author_persona",
+    "goal": "triage alerts and recommend a verdict",
+    "entity": {"module": "alerts", "fields": {"name": "A"}},
+    "messages": [{"role": "user", "content": "Build me an assistant"}],
+}
+
+
+def test_author_persona_detached_acks_then_terminal_frame_carries_the_offer(
+        config, tmp_db, persona_provider):
+    """The widget sends the persona chip as a detached turn and waits for the
+    terminal stream_end frame. The shortcut must ack, then close the feed with
+    the transcript (the persona_offer card), never leave the turn open."""
+    from connector_fsr_agentic_assistant.operations import chat_turn, chat_poll
+    from connector_fsr_agentic_assistant.storage import default_storage
+    out = chat_turn(config, {**_PERSONA_PARAMS, "session_id": "sess-persona-d",
+                             "detached": True})
+    assert out["accepted"] is True and out["stop_reason"] == "accepted"
+    assert "transcript" not in out
+    _join_detached_threads()
+
+    assert default_storage().turn_is_terminal("sess-persona-d", out["turn"])
+    poll = chat_poll(config, {"session_id": "sess-persona-d", "cursor": 0})
+    assert poll["done"] is True
+    end = next(f for f in poll["frames"] if f["type"] == "stream_end")
+    assert end["turn_id"] == out["turn_id"]
+    offers = [f for f in end["transcript"] if f.get("type") == "persona_offer"]
+    assert len(offers) == 1 and offers[0]["module"] == "alerts"
+    assert end["tags"]["quick_action"] == "author_persona"
+
+
+def test_author_persona_blocking_still_returns_the_inline_envelope(
+        config, tmp_db, persona_provider):
+    """No `detached`: the caller holds the envelope; the feed still closes
+    (signal-only terminal) so a concurrent poll does not hang."""
+    from connector_fsr_agentic_assistant.operations import chat_turn, chat_poll
+    out = chat_turn(config, {**_PERSONA_PARAMS, "session_id": "sess-persona-b"})
+    assert not out.get("accepted")
+    assert out["stop_reason"] == "end_turn"
+    assert [f for f in out["transcript"] if f.get("type") == "persona_offer"]
+    poll = chat_poll(config, {"session_id": "sess-persona-b", "cursor": 0})
+    assert poll["done"] is True
+    end = next(f for f in poll["frames"] if f["type"] == "stream_end")
+    assert "transcript" not in end

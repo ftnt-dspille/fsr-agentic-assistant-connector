@@ -455,8 +455,46 @@ def chat_turn(config: dict, params: dict) -> dict:
     # docs/PERSONA_BUILDER_PLAN.md.
     if quick_action == "author_persona":
         from .ops_persona_emit import build_persona_offer
-        return build_persona_offer(config, params, storage, provider,
-                                   turn_idx=turn_idx)
+        if not bool(params.get("detached")):
+            return build_persona_offer(config, params, storage, provider,
+                                       turn_idx=turn_idx)
+        # Detached (the widget): same machinery as a normal detached turn --
+        # ack now, finish on a daemon thread. build_persona_offer writes the
+        # terminal stream_end (with transcript) itself; the widget waits on it.
+        _p_turn_id = uuid.uuid4().hex
+
+        def _persona_detached():
+            import traceback
+            try:
+                build_persona_offer(config, params, storage, provider,
+                                    turn_idx=turn_idx, turn_id=_p_turn_id)
+            except Exception as exc:
+                _log("detached persona turn CRASHED session=%s turn=%s\n%s"
+                     % (session_id, turn_idx, traceback.format_exc()), "error")
+                write_terminal_error(storage, session_id, turn_idx,
+                                     turn_id=_p_turn_id, exc=exc)
+            try:
+                if not storage.turn_is_terminal(session_id, turn_idx):
+                    write_terminal_error(
+                        storage, session_id, turn_idx, turn_id=_p_turn_id,
+                        exc=RuntimeError("producer finished without writing "
+                                         "a terminal frame"))
+            except Exception:
+                _log("detached persona: backstop terminal check FAILED "
+                     "session=%s turn=%s" % (session_id, turn_idx), "error")
+
+        import contextvars
+        threading.Thread(
+            target=contextvars.copy_context().run, args=(_persona_detached,),
+            name="chat_turn:%s:%s" % (session_id, turn_idx),
+            daemon=True).start()
+        _p_ack = {
+            "ok": True, "accepted": True, "session_id": session_id,
+            "turn": turn_idx, "turn_id": _p_turn_id,
+            "stop_reason": "accepted", "contract_version": CONTRACT_VERSION,
+        }
+        _validate_model(ChatTurnResponse, _p_ack)
+        return _p_ack
 
     # Status from turn start: one activity frame right behind turn_start, so the
     # analyst sees the turn is working before preflight (or the first token)

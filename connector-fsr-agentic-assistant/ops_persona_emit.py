@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 from .ops_common import (
     CONTRACT_VERSION, _frame, _make_request, _text, _validate_model,
 )
+from .turn_frames import write_stream_end
 from .pydantic_models import ChatTurnResponse, PersonaOfferEvent
 
 
@@ -40,12 +41,13 @@ class _MakeRequestClient:
 
 
 def _turn(session_id: str, turn_idx: int, frames: list[dict], *,
-          saved: bool = False, code: Optional[str] = None) -> dict:
+          saved: bool = False, code: Optional[str] = None,
+          turn_id: Optional[str] = None) -> dict:
     envelope = {
         "ok": True,
         "session_id": session_id,
         "turn": turn_idx,
-        "turn_id": uuid.uuid4().hex,
+        "turn_id": turn_id or uuid.uuid4().hex,
         "stop_reason": "end_turn",
         "contract_version": CONTRACT_VERSION,
         "transcript": frames,
@@ -71,7 +73,32 @@ def _latest_user_text(params: dict) -> str:
 
 def build_persona_offer(config: dict, params: dict, storage, provider, *,
                         turn_idx: Optional[int] = None,
-                        fetch: Optional[Callable] = None) -> dict:
+                        fetch: Optional[Callable] = None,
+                        turn_id: Optional[str] = None) -> dict:
+    """Run the persona turn and FINISH it: close the turn's feed with the
+    terminal `stream_end` frame, then return the envelope.
+
+    A detached caller (the widget) ignores the return and reads the transcript
+    from that terminal frame, so it carries the transcript; a blocking caller
+    holds the envelope and gets a signal-only terminal. `turn_id` lets the
+    detached accepted-ack and the terminal frame share one id."""
+    session_id = params.get("session_id") or "session"
+    if turn_idx is None:
+        turn_idx = storage.reserve_next_turn(session_id)
+    env = _build_persona_offer(config, params, storage, provider,
+                               turn_idx=turn_idx, fetch=fetch, turn_id=turn_id)
+    write_stream_end(
+        storage, session_id, turn_idx, source="persona_offer",
+        turn_id=env["turn_id"], ok=env["ok"], stop_reason=env["stop_reason"],
+        transcript=env["transcript"], error=env["error"],
+        last_assistant_yaml=env["last_assistant_yaml"], tags=env["tags"],
+        carry_transcript=bool(params.get("detached")))
+    return env
+
+
+def _build_persona_offer(config: dict, params: dict, storage, provider, *,
+                         turn_idx: int, fetch: Optional[Callable] = None,
+                         turn_id: Optional[str] = None) -> dict:
     """Draft a persona for the mounted module and return a turn that OFFERS it.
 
     Stores the drafted card so the accept resume can read it, and returns a
@@ -81,8 +108,6 @@ def build_persona_offer(config: dict, params: dict, storage, provider, *,
     from fsr_soc_triage import persona_author
 
     session_id = params.get("session_id") or "session"
-    if turn_idx is None:
-        turn_idx = storage.reserve_next_turn(session_id)
 
     entity = params.get("entity") if isinstance(params.get("entity"), dict) else {}
     module = str(entity.get("module") or params.get("module") or "").strip()
@@ -92,11 +117,11 @@ def build_persona_offer(config: dict, params: dict, storage, provider, *,
         return _turn(session_id, turn_idx, [_text(
             "Open a record in the module you want an assistant for, then ask me "
             "to build one -- I shape the persona around that module.")],
-            code="no_module")
+            code="no_module", turn_id=turn_id)
     if not goal:
         return _turn(session_id, turn_idx, [_text(
             f"Tell me what the assistant for {module} should help with, and I'll "
-            f"draft a persona for it.")], code="no_goal")
+            f"draft a persona for it.")], code="no_goal", turn_id=turn_id)
 
     mr = fetch or _make_request()
     knowledge = (persona_author.gather_module_knowledge(_MakeRequestClient(mr), module)
@@ -107,7 +132,7 @@ def build_persona_offer(config: dict, params: dict, storage, provider, *,
     if rec is None or errors:
         return _turn(session_id, turn_idx, [_text(
             "I couldn't put together a solid persona for that just now. Try "
-            "describing the task a little more specifically.")], code="draft_failed")
+            "describing the task a little more specifically.")], code="draft_failed", turn_id=turn_id)
 
     jv = rec.get("jSONValue") if isinstance(rec.get("jSONValue"), dict) else {}
     label = jv.get("label") or module
@@ -130,4 +155,4 @@ def build_persona_offer(config: dict, params: dict, storage, provider, *,
             f'assistant opens a {module} record.')
     return _turn(session_id, turn_idx,
                  [_text(f"{lead}\n\n{summary}"), card],
-                 code="persona_offered")
+                 code="persona_offered", turn_id=turn_id)
