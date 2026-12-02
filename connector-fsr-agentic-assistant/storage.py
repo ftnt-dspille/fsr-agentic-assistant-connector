@@ -1689,6 +1689,38 @@ class Storage:
                         "undone_by": undone_by, "undone_at": undone_at})
         return out
 
+    def approved_executions(self, since: float) -> list[dict]:
+        """Every action that ran successfully since ``since``, with the
+        card it came from and who decided it, newest first. Chat approvals
+        and policy runs alike; the caller drops the ones the shadow table
+        already carries."""
+        with self._conn() as c:
+            rows = c.execute(
+                "SELECT x.session_id, x.card_id, x.connector, x.operation, "
+                "x.args_json, x.executed_at, x.undone_by, x.undone_at, "
+                "d.decision, d.actor, k.card_json FROM session_card_executions x "
+                "LEFT JOIN session_card_decisions d ON d.session_id = x.session_id "
+                "AND d.card_id = x.card_id "
+                "LEFT JOIN session_cards k ON k.session_id = x.session_id "
+                "AND k.card_id = x.card_id "
+                "WHERE x.ok = 1 AND x.executed_at >= ? "
+                "ORDER BY x.executed_at DESC", (since,)).fetchall()
+        out: list[dict] = []
+        for (sid, cid, conn, op, args, at, undone_by, undone_at,
+             decision, actor, cj) in rows:
+            try:
+                card = json.loads(cj) if cj else {}
+                args = json.loads(args) if args else {}
+            except (TypeError, ValueError):
+                card, args = {}, {}
+            out.append({"session_id": sid, "card_id": cid, "connector": conn,
+                        "operation": op,
+                        "args": args if isinstance(args, dict) else {},
+                        "summary": card.get("summary") or card.get("title"),
+                        "executed": True, "at": at, "human": decision, "actor": actor,
+                        "undone_by": undone_by, "undone_at": undone_at})
+        return out
+
     # ----- Monitor: handled-cases data (M1-M5) ----------------------------
 
     def set_decision_feedback(self, record_iri: str, analyst: str, session_id: str,

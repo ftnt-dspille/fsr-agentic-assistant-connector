@@ -892,6 +892,29 @@ def _rule_matrix(rows: list[dict]) -> dict[str, dict]:
     return rules
 
 
+def _approved_actions(shadow_rows: list[dict], hours: float) -> list[dict]:
+    """Actions that ran on an analyst's approval in chat: the executions the
+    shadow table does not already carry (those have no policy rule on the
+    card). Each names its approver and its reverse op, or `undo: None` when
+    the action has none, so the Monitor never offers a button that cannot
+    work. Undone ones stay listed, marked."""
+    import time as _t
+    from .storage import default_storage
+    seen = {(r["session_id"], r["card_id"]) for r in shadow_rows}
+    out: list[dict] = []
+    for x in default_storage().approved_executions(_t.time() - hours * 3600):
+        if (x["session_id"], x["card_id"]) in seen:
+            continue
+        spec = _undo_spec(x["connector"] or "", x["operation"] or "")
+        # A record write can only be restored from the values saved when it ran.
+        if spec and x["operation"] == RECORD_WRITE_OP and not x["args"].get("prior"):
+            spec = None
+        x.pop("args", None)
+        x["undo"] = {"connector": spec["connector"], "op": spec["op"]} if spec else None
+        out.append(x)
+    return out[:200]
+
+
 def list_shadow_decisions(config: dict, params: dict) -> dict:
     """The shadow table (plans/AUTONOMOUS_TIER1.md 4.3): for each rule, what
     the policy would have done next to what the human actually decided.
@@ -913,6 +936,7 @@ def list_shadow_decisions(config: dict, params: dict) -> dict:
     return {"rules": sorted(rules.values(), key=lambda a: a["rule"]),
             "decisions": decisions,
             "tuning": tuning,
+            "approved_actions": _approved_actions(rows, hours),
             "policy": ({"enabled": policy.get("enabled", True),
                         "mode": policy.get("mode", "shadow"),
                         "rules": [r.get("id") for r in policy.get("rules") or []
