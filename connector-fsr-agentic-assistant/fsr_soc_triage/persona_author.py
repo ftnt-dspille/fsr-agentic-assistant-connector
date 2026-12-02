@@ -322,18 +322,74 @@ def key_for(module: str) -> str:
     return f"{KEY_PREFIX}{module}"
 
 
+# What each tool lets the assistant do, in the analyst's words. The stored persona
+# keeps the real tool ids in tools.allow; only the offer text is plain. A tool
+# with no entry here is summed up as "other abilities", never named.
+_TOOL_WORDS: dict[str, str] = {
+    "find": "read and search records",
+    "get_record": "read and search records",
+    "search_module_records": "read and search records",
+    "picklist": "look up the allowed values for fields",
+    "prior_cases": "look up related cases",
+    "siem_search": "search the SIEM",
+    "faz_search": "search the firewall logs",
+    "edr_host": "check the host in the endpoint tool",
+    "fmg_device": "look up devices in the firewall manager",
+    "list_configured_connectors": "use the integrations you have connected",
+    "get_op_schema": "use the integrations you have connected",
+    "run_op": "use the integrations you have connected",
+    "create_record": "create records",
+    "update_record": "update the record when you approve",
+    "emit_card": "show you results and choices as cards",
+    "test_template": "test and check templates",
+    "run_playbook": "run playbooks you have allowed",
+    "plan_playbook": "design and check playbooks",
+    "compose_playbook": "design and check playbooks",
+    "edit_playbook": "design and check playbooks",
+    "analyze_playbook": "design and check playbooks",
+    "build_playbook_from_trace": "design and check playbooks",
+    "validate_yaml": "design and check playbooks",
+    "verify_playbook": "design and check playbooks",
+    "verify_enhancement": "design and check playbooks",
+    "get_step_type": "design and check playbooks",
+    "resume_playbook": "design and check playbooks",
+    "list_module_playbooks": "review playbooks and how their runs went",
+    "list_playbook_runs": "review playbooks and how their runs went",
+    "why_did_playbook_fail": "review playbooks and how their runs went",
+}
+_OTHER_ABILITIES = "other abilities for this kind of work"
+
+
+def plain_abilities(allow: list[str]) -> list[str]:
+    """The allowed tool ids as plain-word abilities, each said once, in order.
+    An id with no wording becomes one generic phrase: an id never leaks."""
+    out: list[str] = []
+    for t in allow:
+        phrase = _TOOL_WORDS.get(str(t), _OTHER_ABILITIES)
+        if phrase not in out:
+            out.append(phrase)
+    return out
+
+
+def _plain_module(name: str) -> str:
+    return str(name).replace("_", " ")
+
+
 def summarize(rec: dict[str, Any]) -> str:
     """A short, human-readable summary of what a drafted persona grants -- what
-    the approver sees before Save (the allowlist and write scope in plain words)."""
+    the approver sees before Save (the abilities and write scope in plain words).
+    Never shows a tool id: the analyst reads this, the allow-list stays stored."""
     jv = rec.get("jSONValue") or {}
     allow = (jv.get("tools") or {}).get("allow") or []
     may_write = jv.get("may_write") or []
     label = jv.get("label") or "(unnamed)"
     grounding = bool((jv.get("capabilities") or {}).get("grounding"))
+    abilities = plain_abilities(allow)
     lines = [
         f"Persona: {label}",
-        f"Tools it may use: {', '.join(allow) if allow else '(the module default)'}",
-        f"May write to: {', '.join(may_write) if may_write else '(read-only)'}",
-        f"Carries case state across turns (grounding): {'yes' if grounding else 'no'}",
+        f"What it can do: {', '.join(abilities) if abilities else 'the usual abilities for this module'}",
+        f"May change records in: "
+        f"{', '.join(_plain_module(m) for m in may_write) if may_write else 'nothing (read-only)'}",
+        f"Remembers the case between messages: {'yes' if grounding else 'no'}",
     ]
     return "\n".join(lines)

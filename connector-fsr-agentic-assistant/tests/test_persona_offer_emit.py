@@ -161,3 +161,46 @@ def test_emit_with_an_unusable_draft_offers_nothing(mods):
         storage, _FakeProvider("sorry no"), fetch=_fetch_ok)
     assert res["tags"]["code"] == "draft_failed"
     assert storage.cards == {}
+
+
+_ALL_IDS = ["find", "get_record", "search_module_records", "picklist", "prior_cases",
+            "siem_search", "faz_search", "edr_host", "fmg_device",
+            "list_configured_connectors", "run_op", "get_op_schema", "update_record",
+            "emit_card"]
+
+
+def _word_in(text, token):
+    import re
+    return re.search(rf"(?<![A-Za-z0-9]){re.escape(token)}(?![A-Za-z0-9])", text)
+
+
+def test_offer_text_names_no_tool_id_but_the_stored_persona_keeps_them(mods, monkeypatch):
+    import fsr_soc_triage.persona_author as pa
+    monkeypatch.setattr(pa, "default_known_tools", lambda: set(_ALL_IDS))
+    draft = json.dumps({
+        "value": "You triage alerts.",
+        "jSONValue": {"label": "Alert Triage", "tools": {"allow": _ALL_IDS},
+                      "may_write": ["alerts"], "ui": {"label": "Alert Triage"}}})
+    storage = _Storage()
+    res = mods.emit.build_persona_offer(
+        {}, {"session_id": "s1", "entity": {"module": "alerts"}, "goal": "triage"},
+        storage, _FakeProvider(draft), fetch=_fetch_ok)
+    card = next(f for f in res["transcript"] if f.get("type") == "persona_offer")
+    shown = "\n".join(str(f.get("text") or "") for f in res["transcript"]
+                      if f.get("type") == "text") + "\n" + str(card.get("summary"))
+    assert [t for t in _ALL_IDS if _word_in(shown, t)] == []
+    assert "search the SIEM" in shown
+    # the grant is untouched: the stored card keeps the real allow-list
+    assert storage.get_card("s1", card["id"])["jSONValue"]["tools"]["allow"] == _ALL_IDS
+
+
+def test_accept_refusal_names_no_tool_id_or_json_path(mods):
+    storage = _Storage()
+    storage.save_card("s1", {"id": "o1", "type": "persona_offer", "module": "alerts",
+                             "value": "p",
+                             "jSONValue": {"tools": {"allow": ["make_coffee"]}}})
+    res = mods.operations._resume_persona_offer_accept(
+        {}, {"session_id": "s1", "offer_id": "o1"}, storage)
+    assert res["tags"]["code"] == "invalid_persona"
+    text = " ".join(str(f.get("text") or "") for f in res["transcript"])
+    assert "make_coffee" not in text and "tools.allow" not in text

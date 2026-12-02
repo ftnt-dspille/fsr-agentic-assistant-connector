@@ -649,3 +649,82 @@ def test_would_help_reads_the_escalation_verdict_when_no_frames_are_stored(store
     out = would_help()
     assert out["uncertain"] == 1
     assert [(i["label"], i["cases"]) for i in out["items"]] == [("Threat intelligence source", 1)]
+
+
+# --- a case a scheduled hunt filed belongs in Cases ----------------------------
+
+HUNT_ACTOR = {"name": "Scheduled hunt", "iri": "system:hunt", "system": True}
+
+
+def seed_hunt_run(store, hunt, case_alert, *, age_h=1.0, outcome="finding",
+                  with_case=True):
+    """One scheduled-hunt run the way `_execute_hunt` records it: a hunt:
+    session plus a hunt_runs row pointing at the case alert it filed."""
+    sid = f"hunt:{hunt}:{int(age_h * 1000)}{case_alert}"
+    assert store.claim_session(sid, HUNT_ACTOR)
+    with sqlite3.connect(store.db_path) as c:
+        c.execute("UPDATE session_initiator SET created_at=? WHERE session_id=?",
+                  (time.time() - age_h * HOUR, sid))
+    store.append_transcript_assistant(sid, [
+        {"type": "tool_use", "name": "siem_search_ip", "input": {}},
+        {"type": "verdict_card", "disposition": "true_positive", "confidence": 0.7,
+         "severity": "high", "summary": "s", "findings": []}])
+    now = time.time() - age_h * HOUR
+    store.record_hunt_run({
+        "hunt_name": hunt, "session_id": sid, "started_at": now,
+        "finished_at": now + 75, "outcome": outcome, "disposition": "true_positive",
+        "confidence": 0.7, "case_iri": iri(case_alert) if with_case else None,
+        "case_action": "opened" if with_case else "none"})
+    return sid
+
+
+def test_a_hunt_case_shows_in_needs_you_with_the_hunt_named(store, soar):
+    seed_hunt_run(store, "C2 beacons", "hunt-open")
+    soar.records = {iri("hunt-open"): {"name": "Hunt finding: C2 beacons",
+                                       "status": {"itemValue": "Open"}}}
+    out = cases()
+    assert out["counts"] == {"handled": 0, "needs_you": 1, "reopened": 0}
+    (row,) = out["rows"]
+    assert row["bucket"] == "needs_you" and row["action_kind"] == "escalated"
+    assert row["record_iri"] == iri("hunt-open")
+    assert row["record_name"] == "Hunt finding: C2 beacons"
+    assert row["origin"] == "Scheduled hunt: C2 beacons"
+    assert (row["verdict"], row["confidence"]) == ("True positive", 0.7)
+    assert cases(bucket="needs_you")["total"] == 1
+
+
+def test_a_closed_hunt_case_is_handled_for_you(store, soar):
+    seed_hunt_run(store, "C2 beacons", "hunt-closed")
+    soar.records = {iri("hunt-closed"): {"name": "Hunt finding: C2 beacons",
+                                         "status": {"itemValue": "Closed"}}}
+    out = cases()
+    assert out["counts"] == {"handled": 1, "needs_you": 0, "reopened": 0}
+    assert out["rows"][0]["bucket"] == "handled"
+    assert out["rows"][0]["origin"] == "Scheduled hunt: C2 beacons"
+
+
+def test_one_row_per_hunt_case_and_quiet_runs_are_not_cases(store, soar):
+    seed_hunt_run(store, "C2 beacons", "same", age_h=3)
+    seed_hunt_run(store, "C2 beacons", "same", age_h=1)   # commented on the same case
+    seed_hunt_run(store, "C2 beacons", "x", age_h=2, outcome="quiet", with_case=False)
+    soar.records = {iri("same"): {"name": "n", "status": {"itemValue": "Open"}}}
+    out = cases()
+    assert out["total"] == 1 and len(out["rows"]) == 1
+
+
+def test_auto_triage_rows_are_unchanged_by_hunt_cases(world, soar):
+    seed_hunt_run(world, "C2 beacons", "hunt-open")
+    soar.records[iri("hunt-open")] = {"name": "H", "status": {"itemValue": "Open"}}
+    out = cases()
+    assert out["counts"] == {"handled": 3, "needs_you": 4, "reopened": 2}
+    assert all(r["origin"] is None for r in out["rows"] if r["session_id"].startswith("auto:"))
+    assert [r["origin"] for r in out["rows"] if r["session_id"].startswith("hunt:")] \
+        == ["Scheduled hunt: C2 beacons"]
+
+
+def test_a_hunt_case_can_be_rated_right_or_wrong(store, soar):
+    seed_hunt_run(store, "C2 beacons", "hunt-open")
+    soar.records = {iri("hunt-open"): {"name": "n", "status": {"itemValue": "Open"}}}
+    fb = rate(iri("hunt-open"), "right")
+    assert fb["ok"] and fb["feedback"]["mine"] == "right"
+    assert cases()["rows"][0]["feedback"]["right"] == 1

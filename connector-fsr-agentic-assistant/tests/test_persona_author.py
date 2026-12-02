@@ -124,13 +124,43 @@ def test_user_brief_carries_knowledge_and_catalog_but_not_raw_values():
     assert SECRET not in brief
 
 
-def test_summarize_states_allowlist_and_write_scope():
+def test_summarize_states_capabilities_and_write_scope_in_plain_words():
     rec = {"value": "p", "jSONValue": {"label": "Author",
            "tools": {"allow": ["get_record", "create_record"]},
            "may_write": ["ztpf_templates"], "capabilities": {"grounding": False}}}
     s = pa.summarize(rec)
-    assert "get_record" in s and "create_record" in s
-    assert "ztpf_templates" in s and "grounding): no" in s
+    assert "read and search records" in s and "create records" in s
+    assert "ztpf templates" in s and "(grounding)" not in s
+    assert "Remembers the case between messages: no" in s
+
+
+def _registered_tool_ids() -> set[str]:
+    from fsr_playbooks.llm.tools import REGISTRY
+    from fsr_soc_triage import registry as reg
+    for fn in (reg.register_record_tools, reg.register_ztpf_tools,
+               reg.register_prior_case_tools, reg.register_playbook_tools):
+        fn()
+    return set(REGISTRY)
+
+
+def test_summarize_never_shows_a_registered_tool_id():
+    import re
+    ids = _registered_tool_ids()
+    assert {"find", "run_op", "prior_cases", "siem_search", "update_record"} <= ids
+    allow = sorted(ids)  # the persona allows every tool there is
+    s = pa.summarize({"value": "p", "jSONValue": {
+        "label": "Everything", "tools": {"allow": allow}, "may_write": ["alerts"]}})
+    leaked = [t for t in ids
+              if re.search(rf"(?<![A-Za-z0-9]){re.escape(t)}(?![A-Za-z0-9])", s)]
+    assert leaked == []
+    # the offer still says what it can do, in words
+    assert "search the SIEM" in s and "look up related cases" in s
+
+
+def test_summarize_hides_a_tool_id_it_has_no_words_for():
+    s = pa.summarize({"value": "p", "jSONValue": {
+        "label": "X", "tools": {"allow": ["brand_new_tool_zz"]}}})
+    assert "brand_new_tool_zz" not in s
 
 
 def test_key_for_uses_the_profile_prefix():

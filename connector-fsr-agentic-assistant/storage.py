@@ -1737,7 +1737,8 @@ class Storage:
         return out
 
     def auto_triage_cases(self, since: float, with_transcript: bool = True) -> list[dict]:
-        """Every auto-triage session started since ``since``, newest first,
+        """Every auto-triage session (and every scheduled-hunt session that filed
+        a finding into a case) started since ``since``, newest first,
         with what the Monitor needs to describe it: its stored cards, the
         decisions and executions on them, its feedback, and (optionally) the
         assistant frames. A storm member has no session of its own, so it
@@ -1747,11 +1748,13 @@ class Storage:
         with self._conn() as c:
             sessions = c.execute(
                 "SELECT session_id, created_at, author_json FROM session_initiator "
-                "WHERE session_id LIKE 'auto:%' AND created_at >= ? "
+                "WHERE (session_id LIKE 'auto:%' OR session_id LIKE 'hunt:%') "
+                "AND created_at >= ? "
                 "ORDER BY created_at DESC", (since,)).fetchall()
             members = {r[0] for r in c.execute(
                 "SELECT record_iri FROM triage_log WHERE role='member'")}
             out: list[dict] = []
+            hunt_cases_seen: set[str] = set()
             for sid, started, author_json in sessions:
                 try:
                     author = json.loads(author_json or "{}")
@@ -1759,9 +1762,21 @@ class Storage:
                     author = {}
                 if not (isinstance(author, dict) and author.get("system")):
                     continue
-                parts = sid.split(":", 2)
-                if len(parts) == 3 and f"/api/3/{parts[1]}/{parts[2]}" in members:
-                    continue
+                hunt_name = case_iri = None
+                if sid.startswith("hunt:"):
+                    # A scheduled hunt's session is a case only when the run
+                    # filed a finding; one row per case (newest run wins).
+                    run = c.execute(
+                        "SELECT hunt_name, case_iri FROM hunt_runs "
+                        "WHERE session_id=? AND outcome='finding'", (sid,)).fetchone()
+                    if not run or not run[1] or run[1] in hunt_cases_seen:
+                        continue
+                    hunt_name, case_iri = run
+                    hunt_cases_seen.add(case_iri)
+                else:
+                    parts = sid.split(":", 2)
+                    if len(parts) == 3 and f"/api/3/{parts[1]}/{parts[2]}" in members:
+                        continue
                 cards = []
                 for raw, at in c.execute(
                         "SELECT card_json, created_at FROM session_cards "
@@ -1799,8 +1814,18 @@ class Storage:
                 out.append({"session_id": sid, "started_at": started,
                             "cards": cards, "decisions": decisions,
                             "executions": execs, "group_size": n + 1,
-                            "feedback": feedback, "frames": frames})
+                            "feedback": feedback, "frames": frames,
+                            "hunt_name": hunt_name, "case_iri": case_iri})
         return out
+
+    def hunt_session_for_case(self, case_iri: str) -> str | None:
+        """The newest hunt session that filed a finding to ``case_iri``, or None."""
+        with self._conn() as c:
+            row = c.execute(
+                "SELECT session_id FROM hunt_runs WHERE case_iri=? AND "
+                "outcome='finding' ORDER BY started_at DESC, id DESC LIMIT 1",
+                (case_iri,)).fetchone()
+        return row[0] if row else None
 
     def session_policy_rule(self, session_id: str) -> str | None:
         """The autonomy-policy rule that covered a session's decision, if any."""
