@@ -220,3 +220,19 @@ def test_threat_scenario_has_one_needle_and_tokens_everywhere(name):
         assert "{token}" in i["short_description"], (name, i["label"])
         assert "{token}" in i["description"], (name, i["label"])
         assert P.TEST_LABEL in i["short_description"]
+
+
+def test_run_token_is_shared_by_every_item_of_one_plant_and_new_each_plant():
+    # A two-hop chain needs both tickets to name the same account, while each
+    # ticket keeps its own {token} to be found by.
+    scen = {"name": "chain", "table": "incident", "items": [
+        {"label": "link", "role": "link", "short_description": "[NEEDLE-TEST - safe to delete] {token} owner jq-{run_token}"},
+        {"label": "needle", "role": "needle", "short_description": "[NEEDLE-TEST - safe to delete] {token} session of jq-{run_token}"}]}
+    sn = FakeServiceNow()
+    first = P.plant(sn, scen, "good", {"items": []})
+    rows = [sn.rows[m["sys_id"]]["short_description"] for m in first]
+    shared = [r.split("jq-")[1].split()[0] for r in rows]
+    assert shared[0] == shared[1] and shared[0].startswith("NDL-")
+    assert len({m["token"] for m in first}) == 2 and shared[0] not in {m["token"] for m in first}
+    second = P.plant(sn, scen, "good", {"items": []})
+    assert sn.rows[second[0]["sys_id"]]["short_description"].split("jq-")[1].split()[0] != shared[0]

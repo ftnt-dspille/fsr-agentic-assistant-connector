@@ -224,9 +224,13 @@ def plant(client: Any, scenario: dict, config: str, state: dict) -> list[dict]:
     failure halfway still leaves cleanup an exact list."""
     table = scenario.get("table", "incident")
     made = []
+    # One value for the whole plant, so a chain of items can name the same
+    # account or host (`{run_token}`); `{token}` stays per item, to find it by.
+    run_token = new_token()
     for item in scenario["items"]:
         token = new_token()
-        value = {k: str(v).replace("{token}", token) for k, v in item.items()
+        value = {k: str(v).replace("{token}", token).replace("{run_token}", run_token)
+                 for k, v in item.items()
                  if k in ("short_description", "description", "category", "urgency",
                           "impact", "severity")}
         data = _run(client, "create_new_record", {"table_name": table, "value": value}, config)

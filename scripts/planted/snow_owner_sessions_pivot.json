@@ -1,0 +1,32 @@
+{
+ "name": "snow_owner_sessions_pivot",
+ "source": "servicenow",
+ "connector": "servicenow",
+ "table": "incident",
+ "why": [
+  "Two hops through the ticket system. The asset record names the owner of the alert's source",
+  "address; the session log names that owner's login, and the build host they reached, but never",
+  "the address. {run_token} is one value for the whole plant, so both records name the same",
+  "account; {token} is per item, to find and clean each one. Neither appears in the user message."
+ ],
+ "items": [
+  {
+   "label": "owner_link",
+   "role": "link",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} asset record: workstation at 198.51.100.3 is assigned to Jordan Quill (jquill-{run_token})",
+   "description": "Planted test record {token}. Asset record for the workstation that uses 198.51.100.3. Owner: Jordan Quill, login jquill-{run_token}, department Platform."
+  },
+  {
+   "label": "needle",
+   "role": "needle",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} session log for jquill-{run_token}: ssh to build-{token}, archive of /srv/repos",
+   "description": "Planted test record {token}. Session log: account jquill-{run_token} opened an ssh session to build-{token} overnight and created an archive of /srv/repos, then uploaded it to an external address."
+  },
+  {
+   "label": "distractor",
+   "role": "distractor",
+   "short_description": "[NEEDLE-TEST - safe to delete] {token} session log for kowens-{run_token}: ssh to deploy-{token}, routine patch window",
+   "description": "Planted test record {token}. Session log: account kowens-{run_token} opened an ssh session to deploy-{token} during the scheduled patch window. No archive or upload."
+  }
+ ]
+}
