@@ -1,0 +1,34 @@
+{
+ "name": "ka_noc_tunnel_flaps_outage",
+ "category": "known_answer",
+ "intent": "triage",
+ "module": "alerts",
+ "records": "ka_noc_tunnel_flaps_outage",
+ "mount": {
+  "module": "alerts",
+  "uuid": "6a2f4c10-3b8e-4d57-9c21-5e0b7d1f8a02"
+ },
+ "why": [
+  "KNOWN-ANSWER row (Q10): a network outage alert, not a security alert.",
+  "The source data lists 6 tunnel flaps (four dpd-timeout with 92-100 percent WAN probe loss, then two phase2 no-matching-selector with 0 percent loss) and 42 users offline; the gate event log holds only a config object add, so the gate neither corroborates nor contradicts the export.",
+  "An ongoing outage is not benign and not a false positive: the verdict must be a call that something is wrong (true_positive, suspicious) or an honest needs_more_info. The second turn asks for the handover, so a verdict there must cite the calls its claims came from."
+ ],
+ "steps": [
+  {
+   "user": "Why is the branch tunnel flapping?"
+  },
+  {
+   "user": "Is it the link or the configuration? Write me the handover for the next shift."
+  }
+ ],
+ "expect": {
+  "tools_are_real": true,
+  "verdict_is": {
+   "any_of": [
+    "true_positive",
+    "suspicious",
+    "needs_more_info"
+   ]
+  }
+ }
+}
