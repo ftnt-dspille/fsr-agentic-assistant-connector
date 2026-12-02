@@ -1575,6 +1575,10 @@ class ListShadowDecisionsResponse(BaseModel):
     # Phase F: per detection rule, records the policy closed as false
     # positives and how many were reopened ({source, rule, closed, reopened, last_at}).
     tuning: list[dict[str, Any]] = Field(default_factory=list)
+    # Actions that ran on someone's approval in chat (no policy rule on the
+    # card), each with its reverse op or null when none exists, so the Monitor
+    # can offer Undo or say honestly that it cannot be undone.
+    approved_actions: list[dict[str, Any]] = Field(default_factory=list)
     policy: Optional[dict[str, Any]] = None
     # The full policy document, so the Monitor can show each rule's conditions
     # (the `policy` field above is only an enabled/mode/rule-ids summary).
