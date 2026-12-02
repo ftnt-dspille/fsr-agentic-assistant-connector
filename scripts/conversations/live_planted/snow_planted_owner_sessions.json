@@ -2,19 +2,15 @@
  "name": "snow_planted_owner_sessions",
  "category": "planted_needle",
  "intent": "triage",
- "mount": {
-  "module": "alerts",
-  "uuid": "39669995-ab89-4c14-aaf8-4765af889374"
- },
  "planted": {
   "scenario": "snow_owner_sessions_pivot"
  },
  "why": [
-  "Live-only, two hops. The mounted alert carries a source address. A ticket names the owner of that address, and a second ticket names that owner's login and the build host they reached, without the address. The ask does not hint at either. A verdict that rests on the first hop shows the first ticket only; the second ticket is found only by searching the owner's login in the ticket system. Mounts an alert that exists on the experimental box, so it is skipped elsewhere."
+  "Live-only, two hops. The ask names an alert's source address and a destination; a ticket names the owner of that address, and a second ticket names that owner's login and the build host they reached, without the address. The ask does not hint at either. A verdict that rests on the first hop shows the first ticket only; the second ticket is found only by searching the owner's login in the ticket system. Nothing is mounted, so the row runs on any box with the planted ticket source."
  ],
  "steps": [
   {
-   "user": "Triage this alert. Check the evidence and give me your verdict."
+   "user": "A firewall alert says 198.51.100.3 sent traffic to 203.0.113.3, an address on a malware tracker list. Triage it: check the evidence and give me your verdict."
   }
  ],
  "expect": {
