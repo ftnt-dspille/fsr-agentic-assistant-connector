@@ -191,3 +191,15 @@ is `>> target box: <alias>`. A missing BOX, an alias not on the list or not in t
 target with no ssh profile is refused before anything runs. The old `ENV=`/`FSR_ENV=`/`SSH_HOST=`
 knobs are retired (agents are refused). Never add a default box to a script or Makefile variable; add
 the box to the registry and `FSR_BOX_ALLOW` instead. `make doctor` lists registry problems.
+
+## Editing a connector configuration (write-only secrets)
+
+A configuration is one document and a PUT replaces it whole. A password-type field
+(`anthropic_api_key`, `openai_api_key`, `soar_api_key`, `soar_password`) that the write omits,
+blanks or sends as the masked `NULL` sentinel (what a create response returns) is ERASED, and the
+health check then fails with "<field> is not configured". Reads are fine: the list and the
+single-record GET return the encrypted value, and re-sending it unchanged keeps the secret.
+Never hand-build a partial config or write back a create response. Every in-repo config writer goes
+through `scripts/config_guard.py` (`safe_upsert`: read, overlay only the named fields, refuse a
+secret wipe, read back; `clear=[name]` to erase one on purpose). pyfsr's `upsert_configuration` /
+`update_configuration` send exactly what they are given, so the caller owns this.

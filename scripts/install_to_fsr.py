@@ -37,6 +37,9 @@ if os.environ.get("CLAUDECODE") and not os.environ.get("MAKELEVEL") and os.envir
 from pyfsr.config import EnvConfig
 from pyfsr.exceptions import FortiSOARException
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.config_guard import safe_upsert  # noqa: E402  (a save must keep the write-only secrets)
+
 # SOAR boxes use self-signed certs, so every pyfsr call to them (verify_ssl
 # off) prints an InsecureRequestWarning. The publish flow makes several, which
 # buries the real progress lines -- silence just that one warning.
@@ -187,9 +190,9 @@ def main(argv=None) -> int:
             # validate=False: the connector's config schema gates fields behind an
             # onchange map and we submit exactly one provider's keys; let the
             # platform be the validator (matches the prior raw-requests behavior).
-            cfg = conns.upsert_configuration(
-                NAME, cfg_values, name=CONFIG_NAME, version=version,
-                default=not args.no_default, validate=False)
+            cfg = safe_upsert(
+                client, NAME, cfg_values, name=CONFIG_NAME, version=version,
+                default=not args.no_default)
         except FortiSOARException as e:
             print(f"   config FAILED: {e.status_code} {e.message}")
             return 1

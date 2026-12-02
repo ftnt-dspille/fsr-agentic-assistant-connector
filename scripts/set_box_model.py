@@ -23,9 +23,13 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 import urllib3
 from pyfsr.config import EnvConfig
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.config_guard import safe_upsert  # noqa: E402  (a save must keep the write-only secrets)
 
 urllib3.disable_warnings()
 
@@ -111,9 +115,11 @@ def main(argv=None) -> int:
     # upsert_configuration handles both. validate=False because the config
     # schema gates provider fields behind llm_provider's onchange map.
     name = args.rename or target.get("name")
-    res = client.connectors.upsert_configuration(
-        CONNECTOR, cfg, name=name, default=bool(target.get("default")),
-        validate=False)
+    # safe_upsert keeps every field not named here and refuses a write that would
+    # blank the API key (Q8); `before` is the row already read off the box.
+    res = safe_upsert(
+        client, CONNECTOR, {field: args.model}, name=name,
+        default=bool(target.get("default")), before=dict(target.get("config") or {}))
     cid = res.get("config_id") or res.get("id") if hasattr(res, "get") else None
     print(f"{name}: {field} {was} -> {args.model}  (config_id={cid})"
           + (f"  [new config; {target['name']} left intact for rollback]"

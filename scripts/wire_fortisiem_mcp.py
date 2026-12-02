@@ -32,10 +32,15 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
+
 import urllib3
 
 import httpx
 from pyfsr.config import EnvConfig
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.config_guard import safe_upsert  # noqa: E402  (a save must keep the write-only secrets)
 
 SOC_CONNECTOR = "connector-fsr-agentic-assistant"
 
@@ -139,8 +144,9 @@ def main(argv=None) -> int:
               sorted(allow.keys()))
         return 0
 
-    client.connectors.update_configuration(
-        SOC_CONNECTOR, cfg_id, inner, name=args.config_name)
+    safe_upsert(client, SOC_CONNECTOR, {"mcp_allowlist": inner["mcp_allowlist"]},
+                name=args.config_name, default=bool(getattr(conf, "default", False)),
+                before=dict(getattr(conf, "config", None) or {}))
     print(f">> updated config {args.config_name!r} (id={cfg_id}); "
           f"allowlist keys = {sorted(allow.keys())}")
 

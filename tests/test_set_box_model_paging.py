@@ -42,13 +42,20 @@ def _rows():
 
 
 class _Connectors:
-    def __init__(self):
+    def __init__(self, rows=()):
         self.upserts = []
+        self.rows = list(rows)
 
     def upsert_configuration(self, connector, cfg, *, name, default, validate):
         self.upserts.append({"connector": connector, "cfg": cfg, "name": name,
                              "default": default, "validate": validate})
+        for r in self.rows:
+            if r["name"] == name:
+                r["config"] = dict(cfg)
         return {"config_id": "cfg-id-new"}
+
+    def list_configurations(self, *, connector=None, name=None, **_):
+        return [r for r in self.rows if name in (None, r["name"])]
 
 
 class _FakeClient:
@@ -59,7 +66,7 @@ class _FakeClient:
     def __init__(self, rows):
         self.rows = rows
         self.config_pages = []
-        self.connectors = _Connectors()
+        self.connectors = _Connectors(rows)
 
     def get(self, path):
         if path.startswith("/api/integration/connectors/"):

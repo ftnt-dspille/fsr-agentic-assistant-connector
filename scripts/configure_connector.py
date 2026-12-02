@@ -39,9 +39,14 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
+
 import urllib3
 
 from pyfsr.config import EnvConfig
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.config_guard import safe_upsert  # noqa: E402  (a save must keep the write-only secrets)
 
 
 # ─── Registry ──────────────────────────────────────────────────────────────
@@ -410,8 +415,8 @@ def _configure_one(key: str, spec: dict, args) -> int:
         _ensure_installed(client, connector, args.install_version)
     if spec.get("newer_fields"):
         cfg = _drop_undeclared(client, connector, cfg, spec["newer_fields"], spec.get("version"))
-    conf = client.connectors.upsert_configuration(
-        connector, cfg, name=name, default=args.default,
+    conf = safe_upsert(
+        client, connector, cfg, name=name, default=args.default,
         version=spec.get("version"))
     cfg_id = getattr(conf, "config_id", None) or getattr(conf, "id", None)
     print(f">> upserted config id={cfg_id}")
