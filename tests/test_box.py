@@ -316,3 +316,22 @@ def test_a_push_takes_the_box_lease_and_another_holders_push_is_refused(role_reg
     assert "BOX=" not in b.stdout
     # A read-only need is not gated by the lease.
     assert _run(role_reg, need="env", BOX="inline", FSR_LEASE_HOLDER="tree:b").returncode == 0
+
+
+def test_a_widget_push_leases_per_widget_so_a_different_widget_never_waits(role_reg):
+    # Another agent holds the whole box: a widget-only push does not wait for it.
+    assert _run(role_reg, need="env,ssh,push", BOX="inline", FSR_LEASE_HOLDER="tree:a").returncode == 0
+    w1 = _run(role_reg, need="env,ssh,push", BOX="inline", FSR_LEASE_HOLDER="tree:b",
+              FSR_LEASE_SCOPE="widgetOne")
+    assert w1.returncode == 0, w1.stderr
+    assert "box lease: inline held by tree:b" in w1.stderr
+    # A different agent pushing a different widget to the same box is not blocked.
+    w2 = _run(role_reg, need="env,ssh,push", BOX="inline", FSR_LEASE_HOLDER="tree:c",
+              FSR_LEASE_SCOPE="widgetTwo")
+    assert w2.returncode == 0, w2.stderr
+    # The same widget by another agent is refused, and the message says why.
+    w3 = _run(role_reg, need="env,ssh,push", BOX="inline", FSR_LEASE_HOLDER="tree:c",
+              FSR_LEASE_SCOPE="widgetOne")
+    assert w3.returncode == 2 and "held by tree:b" in w3.stderr and "widget widgetOne" in w3.stderr
+    # The whole-box holder is still refused for another whole-box push.
+    assert _run(role_reg, need="env,ssh,push", BOX="inline", FSR_LEASE_HOLDER="tree:c").returncode == 2

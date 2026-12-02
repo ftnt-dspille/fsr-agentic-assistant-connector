@@ -135,7 +135,12 @@ bx_lease_holder() {
     fi
     echo "manual:${USER:-unknown}"
 }
-_bx_lease_file() { echo "${FSR_LEASE_DIR:-$HOME/.cache/fsr-box-lease}/$1"; }
+# A widget-only push proves only that widget (its sanity is scoped to it), so it cannot
+# test or disturb another agent's code and must not wait for them: set FSR_LEASE_SCOPE=<widget>
+# (widget-push does) and the lease is per box AND widget, `<box>~<widget>`. It conflicts only
+# with another push of the SAME widget to that box. Whole-box leases (connector, framework,
+# root) are independent of scoped ones. Several widgets: join with `+`.
+_bx_lease_file() { echo "${FSR_LEASE_DIR:-$HOME/.cache/fsr-box-lease}/$1${FSR_LEASE_SCOPE:+~$FSR_LEASE_SCOPE}"; }
 _bx_lease_lock() {  # mkdir is atomic: one writer at a time
     local d n=0; d="$(_bx_lease_file "$1").lock"
     mkdir -p "$(dirname "$d")" 2>/dev/null
@@ -161,7 +166,7 @@ bx_lease_take() {
     _bx_lease_read "$box"
     if [ -n "$L_HOLDER" ] && [ "$L_HOLDER" != "$me" ] && [ "$L_UNTIL" -gt "$now" ]; then
         _bx_lease_unlock "$box"
-        _bx_die "box lease: BOX=$box is held by $L_HOLDER (since $(_bx_ts "$L_SINCE"), until $(_bx_ts "$L_UNTIL")). Its live checks would test that agent's code, not yours. Wait for it (make box-leases), or the owner frees it with: make box-release BOX=$box FORCE=1"
+        _bx_die "box lease: BOX=$box is held by $L_HOLDER (since $(_bx_ts "$L_SINCE"), until $(_bx_ts "$L_UNTIL")). Its live checks would test that agent's code, not yours.${FSR_LEASE_SCOPE:+ (scoped to widget $FSR_LEASE_SCOPE: only another push of that widget conflicts)} Wait for it (make box-leases), or the owner frees it with: make box-release BOX=$box FORCE=1"
         return 2
     fi
     gen="$L_GEN"; [ "$L_HOLDER" = "$me" ] && [ "$L_UNTIL" -gt "$now" ] || gen=$((L_GEN + 1))
