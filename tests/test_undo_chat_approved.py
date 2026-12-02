@@ -7,8 +7,6 @@ then says so instead of showing a button).
 """
 from __future__ import annotations
 
-import time
-
 import pytest
 
 import ops_policy
