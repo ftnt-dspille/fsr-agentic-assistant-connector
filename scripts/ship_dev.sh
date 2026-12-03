@@ -119,6 +119,28 @@ case "$SYNC_MODE" in
     *) echo "!! SYNC must be rsync or tar (got: $SYNC_MODE)" >&2; exit 1 ;;
 esac
 
+# ADDITIVE (the widgets root repo's scripts/box_record.sh): the sync must contain what is already running on the box. Under the
+# short deploy lock the framework tree is compared with the per-box record; a tree that lacks another
+# agent's recorded work is replaced by a temporary merged copy (your uncommitted files included, your own
+# tree untouched), a conflict stops before anything is copied, and the record is updated once it landed.
+# dev_push.sh (BR_PREPARED) and dev-ship (BR_SKIP) have done this already.
+BR_SH="${BOX_RECORD_SH:-${FSR_ALL_WIDGETS:-$HOME/WebstormProjects/fsr_all_widgets}/scripts/box_record.sh}"   # lives in the widgets root repo
+if [[ "$MODE" == sync && -z "${BR_PREPARED:-}" && -z "${BR_SKIP:-}" && ! -f "$BR_SH" ]]; then
+    echo "!! additive deploy guard NOT run: $BR_SH not found (the widgets root checkout is behind). This deploy may replace another agent's work on the box." >&2
+elif [[ "$MODE" == sync && -z "${BR_PREPARED:-}" && -z "${BR_SKIP:-}" ]]; then
+    # shellcheck source=/dev/null
+    source "$BR_SH"
+    br_init "$BOX" || exit 2
+    trap 'br_cleanup' EXIT
+    br_lock_take || exit 1
+    _orig_fw="$FSR_SRC"
+    br_prepare framework "$_orig_fw" || exit 1
+    export BR_PREPARED=1 BR_LANDED="$BR_RUN/landed" FSR_SRC="$BR_TREE"
+    bash "$ROOT/scripts/ship_dev.sh" "$@" && _rc=0 || _rc=$?
+    [[ -f "$BR_LANDED" ]] && br_commit framework "$_orig_fw"
+    exit "$_rc"
+fi
+
 if [[ "$SYNC_MODE" == "rsync" ]]; then
     ssh "$BOX_SSH" 'command -v rsync >/dev/null' || {
         echo "!! rsync is not on $BOX_SSH. Install it (one package, no deps, from the" >&2
@@ -186,6 +208,7 @@ else
     ssh "$BOX_SSH" "sudo chown '$owner' '$MARKER'"
 fi
 rm -f "$_marker_local"
+[[ -n "${BR_LANDED:-}" ]] && : > "$BR_LANDED"   # the box now runs this tree: the wrapper records it
 
 if [[ "$RECYCLE" == "0" ]]; then
     echo ">> framework synced ($sha$dirty); recycle left to the caller"
