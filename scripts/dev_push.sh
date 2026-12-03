@@ -104,8 +104,37 @@ if [[ "$FRAMEWORK" == "1" ]]; then
     fi
 fi
 
+# ADDITIVE: the box is shared, so this deploy must contain what is already running on it
+# (the widgets root repo's scripts/box_record.sh). Under the short deploy lock, each tree being pushed is compared with the
+# per-box record; a tree that does not contain another agent's recorded work is replaced by a
+# temporary merged copy (yours + theirs + origin/integration, your uncommitted files included; your own
+# tree is never touched), a conflict stops the push before anything is copied, and the record is
+# updated once the box runs the result. This script then runs again from the tree to deploy.
+# dev-ship (BR_SKIP) does the same job for integration heads itself.
+BR_SH="${BOX_RECORD_SH:-${FSR_ALL_WIDGETS:-$HOME/WebstormProjects/fsr_all_widgets}/scripts/box_record.sh}"   # lives in the widgets root repo
+if [[ -z "${BR_PREPARED:-}" && -z "${BR_SKIP:-}" && ! -f "$BR_SH" ]]; then
+    echo "!! additive deploy guard NOT run: $BR_SH not found (the widgets root checkout is behind). This deploy may replace another agent's work on the box." >&2
+elif [[ -z "${BR_PREPARED:-}" && -z "${BR_SKIP:-}" ]]; then
+    # shellcheck source=/dev/null
+    source "$BR_SH"
+    br_init "$BOX" || exit 2
+    trap 'br_cleanup; declare -F framework_at_main_cleanup >/dev/null && framework_at_main_cleanup' EXIT
+    br_lock_take || exit 1
+    _fw_tree=""
+    if [[ "$FRAMEWORK" == "1" ]]; then br_prepare framework "$FW_DIR" || exit 1; _fw_tree="$BR_TREE"; fi
+    br_prepare connector "$ROOT" || exit 1; _conn_tree="$BR_TREE"
+    export BR_PREPARED=1 BR_LANDED="$BR_RUN/landed"
+    [[ -n "$_fw_tree" ]] && export FSR_SRC="$_fw_tree"
+    bash "$_conn_tree/scripts/dev_push.sh" "$@" && _rc=0 || _rc=$?
+    if [[ -f "$BR_LANDED" ]]; then
+        br_commit connector "$ROOT"; [[ -n "$_fw_tree" ]] && br_commit framework "$FW_DIR"
+    fi
+    exit "$_rc"
+fi
+
 # Live sanity (stamps the pushed heads); SKIP_LIVE_SANITY=1 opts out.
 finish() {
+    [[ -n "${BR_LANDED:-}" ]] && : > "$BR_LANDED"   # the box now runs this tree: the wrapper records it
     bash "$ROOT/scripts/live_sanity_hook.sh" "$ROOT" ${FW_STAMP:+"$FW_STAMP"} || exit 1
     exit 0
 }
