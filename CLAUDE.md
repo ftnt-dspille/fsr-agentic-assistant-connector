@@ -84,10 +84,12 @@ Work in a worktree off origin/main (or an agent tree), then:
 - `make check`: pytest for the files your diff touches or imports (the shell-heavy ones CI owns are
   left out and named), plus the tool sweep, plus `make local-chat` when you touched the connector
   package. Includes uncommitted files. A diff no test maps to prints `NOT RUN`: add the test.
-- `make ship [BOX=<alias>]`: commit first. Pushes the branch, and when the diff ships (the package
-  dir and the build/deploy scripts: `.github/package-inputs` in the root repo) puts the working code
-  on the box, stamps the head, then promotes. Tooling-only diffs need no box. `DRY_RUN=1` stops
-  before the merge. Both forward to the root repo's door (`scripts/door.sh`).
+- `make integrate`: merge your branch into this repo's shared `integration` branch and push it.
+  `make dev-ship BOX=<alias>` then puts the integration heads of every repo on an experimental box,
+  recycles and runs the live sanity once (additive: it refuses a deploy that would overwrite what the
+  box runs). `make batch-ship BOX=<alias>` dev-ships, requires live sanity and green CI, writes one
+  batch stamp and promotes integration to main. All forward to the root repo (`scripts/check.sh`,
+  `integrate.sh`, `dev_ship.sh`, `batch_ship.sh`). There are no box leases and no box is picked for you.
 
 The box path is `make dev-push` internally (framework: your own tree, else a clean export of its
 remote main, never the shared checkout; one recycle; live sanity; stamps the pushed heads). Don't type

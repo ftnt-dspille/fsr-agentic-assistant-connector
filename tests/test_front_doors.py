@@ -1,9 +1,8 @@
 """The connector's side of the two front doors.
 
-`make check` and `make ship` forward to the root repo's door (scripts/door.sh in
-fsr_all_widgets) and say which repo they are in; the old connector install is
-`make ship-install` (the release path), so a bare `make ship` can never bump and
-install onto a box. `scripts/changed_tests.sh` is the one test selection that both
+`make check`, `make integrate`, `make dev-ship` and `make batch-ship` forward to the root repo
+(fsr_all_widgets); the old connector install is `make ship-install` (the release path), so none of
+them can bump and install onto a box. `scripts/changed_tests.sh` is the one test selection that both
 the pre-push hook and `make check` read.
 """
 from __future__ import annotations
@@ -29,21 +28,22 @@ def _make(*args, **env):
                           env={**ENV, "FSR_ALL_WIDGETS": "/root-repo", **env}).stdout
 
 
-def test_check_forwards_to_the_root_door_naming_this_repo():
+def test_check_forwards_to_the_root_check_naming_this_repo():
     out = _make("check")
-    assert f'-C "/root-repo" check DOOR_REPO="{ROOT}"' in out.replace("  ", " ")
+    assert f'-C "/root-repo" check CHECK_REPO="{ROOT}"' in out.replace("  ", " ")
 
 
-def test_ship_forwards_with_the_box_and_dry_run_and_needs_no_box_to_forward():
-    out = _make("ship", "BOX=92", "DRY_RUN=1")
-    assert f'ship DOOR_REPO="{ROOT}"' in out and "DRY_RUN=1" in out
-    assert _make("ship") != ""      # no BOX: the door decides (tooling-only needs none); make does not refuse it
+def test_integrate_dev_ship_and_batch_ship_forward_to_the_root_repo_with_the_box():
+    assert '-C "/root-repo" integrate' in _make("integrate")
+    assert 'dev-ship BOX=92' in _make("dev-ship", "BOX=92")
+    out = _make("batch-ship", "BOX=92", "DRY_RUN=1")
+    assert "batch-ship BOX=92" in out and "DRY_RUN=1" in out
 
 
-def test_the_old_connector_install_is_ship_install_and_ship_does_not_install():
+def test_the_old_connector_install_is_ship_install_and_dev_ship_does_not_install():
     install = _make("ship-install", "BOX=92")
     assert "deploy.sh" in install and "--bump" in install
-    assert "deploy.sh" not in _make("ship", "BOX=92")
+    assert "deploy.sh" not in _make("dev-ship", "BOX=92")
 
 
 def test_the_release_chain_calls_the_renamed_install():
