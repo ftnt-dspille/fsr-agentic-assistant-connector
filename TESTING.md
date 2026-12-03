@@ -25,7 +25,7 @@ Measured run times (one laptop, warm env, 10 cores):
 
 For comparison `make test` (the whole pytest suite) is about 22 s parallel. Day to day
 you run `make check` (the tests your diff touches or imports, `scripts/changed_tests.sh`, the
-same selection pre-push uses); CI runs the full suite and `make ship` waits for it.
+same selection pre-push uses); CI runs the full suite and `make batch-ship` waits for it.
 
 A skipped tier is not a pass.
 

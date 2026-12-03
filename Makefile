@@ -95,10 +95,7 @@ WIDGETS     ?= $(HOME)/WebstormProjects/fsr_all_widgets
 # knob. ENV= / FSR_ENV= / SSH_HOST= are retired (one release: a human gets a
 # warning and a registered env file is mapped to its alias; agents are refused).
 # Resolved once here; `box-guard` prints the target or stops with the reason.
-# BOX=pool is NOT resolved here (no parse-time pick, no probe, no lease: `make help` runs
-# nothing). It is picked at recipe time by the __pool_dispatch rule at the end of this file.
-POOL_PICK   := $(filter pool,$(BOX))
-_RESOLVED   := $(if $(POOL_PICK),,$(shell BOX='$(BOX)' ENV='$(ENV)' FSR_ENV='$(FSR_ENV)' SSH_HOST='$(SSH_HOST)' bash "$(REPO)/scripts/box.sh" --need 'env,ssh?' --make))
+_RESOLVED   := $(shell BOX='$(BOX)' ENV='$(ENV)' FSR_ENV='$(FSR_ENV)' SSH_HOST='$(SSH_HOST)' bash "$(REPO)/scripts/box.sh" --need 'env,ssh?' --make)
 RESOLVED_BOX := $(word 1,$(_RESOLVED))
 BOX_ENV     := $(word 2,$(_RESOLVED))
 BOX_SSH     := $(word 3,$(_RESOLVED))
@@ -120,16 +117,21 @@ define with_env
 set -a; . "$(BOX_ENV)"; set +a; PATH="$(VENV)/bin:$$PATH"
 endef
 
-.PHONY: box-prep check ship ship-install framework-path session-export session-import session-summary setup live live-autonomy live-holds known-answer quality-gate loop dev-push quick-live doctor test mutants hooks ship-dev ship-dev-status ship-dev-restore regrade help deploy release-ship ship-widget build verify warmup health ssh workers logs bridge-check matrix bump-framework local-turn live-utterances preflight t1-scenarios tool-sweep conv conv-suite models live-integration p3-proof ship-accept live-rows live-writes eval-s1 eval-effect configure eval-ab plant release-scores provision
+.PHONY: box-prep check integrate dev-ship batch-ship ship-install framework-path session-export session-import session-summary setup live live-autonomy live-holds known-answer quality-gate loop dev-push quick-live doctor test mutants hooks ship-dev ship-dev-status ship-dev-restore regrade help deploy release-ship ship-widget build verify warmup health ssh workers logs bridge-check matrix bump-framework local-turn live-utterances preflight t1-scenarios tool-sweep conv conv-suite models live-integration p3-proof ship-accept live-rows live-writes eval-s1 eval-effect configure eval-ab plant release-scores provision
 
-# --- The two front doors live in the root repo (scripts/door.sh); these forward there,
-# telling it which repo you are in. `make ship` is the front door; the old connector
-# install is `make ship-install` (the release path, user-run).
-check: ## FRONT DOOR 1: tests for what you changed, no box (+ local-chat when the agent loop changed). Forwards to the root repo's door
-	@$(MAKE) --no-print-directory -C "$(FSR_ALL_WIDGETS)" check DOOR_REPO="$(REPO)"
+# --- The three commands live in the root repo (scripts/check.sh, integrate.sh, dev_ship.sh, batch_ship.sh);
+# these forward there. The old connector install is `make ship-install` (the release path, user-run).
+check: ## 1. Tests for what you changed, no box. Forwards to the root repo's check, for this repo
+	@$(MAKE) --no-print-directory -C "$(FSR_ALL_WIDGETS)" check CHECK_REPO="$(REPO)"
 
-ship: ## FRONT DOOR 2: push, stamp on BOX=<alias> only when the diff ships, then promote (DRY_RUN=1 stops before the merge). Forwards to the root repo's door
-	@$(MAKE) --no-print-directory -C "$(FSR_ALL_WIDGETS)" ship DOOR_REPO="$(REPO)" $(if $(RESOLVED_BOX),BOX=$(RESOLVED_BOX),$(if $(BOX),BOX=$(BOX),)) $(if $(DRY_RUN),DRY_RUN=1,)
+integrate: ## 2a. Merge your branch into this repo's shared integration branch and push it
+	@cd "$(REPO)" && $(MAKE) --no-print-directory -C "$(FSR_ALL_WIDGETS)" integrate
+
+dev-ship: ## 2b. Deploy the integration heads of every repo to BOX=<experimental alias>, live sanity once. Forwards to the root repo
+	@$(MAKE) --no-print-directory -C "$(FSR_ALL_WIDGETS)" dev-ship BOX=$(or $(RESOLVED_BOX),$(BOX))
+
+batch-ship: ## 3. dev-ship, CI, one batch stamp, promote integration to main. BOX=<experimental alias>; DRY_RUN=1 checks only. Forwards to the root repo
+	@$(MAKE) --no-print-directory -C "$(FSR_ALL_WIDGETS)" batch-ship BOX=$(or $(RESOLVED_BOX),$(BOX)) $(if $(DRY_RUN),DRY_RUN=1,)
 
 framework-path: ## Print the fsr_playbooks every target imports (check this before trusting a sweep from a worktree or agent tree)
 	@$(PY) -c "import fsr_playbooks, os; print(os.path.dirname(os.path.dirname(os.path.abspath(fsr_playbooks.__file__))))"
@@ -449,12 +451,9 @@ BOX_NEED := env,ssh
 # doctor reports a box with no ssh profile instead of refusing it.
 doctor: BOX_NEED := env,ssh?
 session-export: BOX_NEED := env
-# box-prep writes the box: take its lease like a push does (refused while another agent holds it; --dry-run only reads).
-box-prep: BOX_NEED := $(if $(findstring --dry-run,$(ARGS)),env,env,lease)
+box-prep: BOX_NEED := env
 box-guard:
-ifneq ($(POOL_PICK),pool)
 	@BOX='$(or $(RESOLVED_BOX),$(BOX))' ENV='$(ENV)' FSR_ENV='$(FSR_ENV)' SSH_HOST='$(SSH_HOST)' bash "$(REPO)/scripts/box.sh" --need '$(BOX_NEED)'
-endif
 
 $(BOX_TARGETS): box-guard
 # `doctor` reaches a box unless LOCAL=1.
@@ -551,7 +550,7 @@ mcp-bridge-check: ## Read-only probe: can the live client reach FortiSOAR 8.0's 
 #   make live MODE=integration NO_AGENT=1       # deterministic paths only (fast)
 #   make live MODE=integration ONLY=compile,push
 #   make live MODE=integration GOLDEN=1         # refresh tests/golden/live/
-live-holds: ## FAST shadow-hold measurement on BOX=<alias> (~3-5 min): N=8 alerts seeded in parallel (C2 and benign destinations, half with an asset row), auto-triage for the test source only under a policy that can never act, all turns awaited concurrently, then the hold table; cleans up. Take the lease first (make box-lease BOX=<alias>)
+live-holds: ## FAST shadow-hold measurement on BOX=<alias> (~3-5 min): N=8 alerts seeded in parallel (C2 and benign destinations, half with an asset row), auto-triage for the test source only under a policy that can never act, all turns awaited concurrently, then the hold table; cleans up.
 	@$(with_env); cd "$(REPO)/scripts" && FSRPB_DEV=1 $(PY) live_holds.py $(if $(N),--n $(N),)
 
 # Old names for `live MODE=...`: hidden aliases (no ## line, so they stay out of make help).
@@ -606,23 +605,3 @@ matrix: ## Drive the live prompt/flow matrix (T1-T10/P1-P5) through the deployed
 
 ship-widget: ## Ship the WIDGET: canonical lint→unit→e2e→deploy→live-sweep (WIDGET=agenticAssistant BUMP=patch). Deploys to the harness .env box.
 	@$(MAKE) -C "$(WIDGETS)" ship-verify WIDGET=$(or $(WIDGET),agenticAssistant) BUMP=$(BUMP)
-
-# --- BOX=pool: pick at RECIPE time, once, then re-enter make with the picked alias ----
-# Every box target that names its box through BOX runs here when BOX=pool. The pool
-# pick (box.sh --pool-run) takes the lease when the need reaches the box, runs this make
-# again with BOX=<alias> appended, and releases the lease if that run fails. The goals'
-# own recipes are replaced by the dispatch, so the target runs only in the re-entered make.
-POOL_TARGETS := $(BOX_TARGETS) ship doctor box-guard analyze bridge-check eval-ab live-utterances logs matrix models session-bundle session-health session-summary premise-advisory-rate live-holds
-POOL_GOALS  := $(filter $(POOL_TARGETS),$(MAKECMDGOALS))
-ifneq ($(LOCAL),)
-POOL_GOALS  := $(filter-out doctor,$(POOL_GOALS))
-endif
-# A goal that reaches a box over ssh takes the lease; read-only goals do not.
-POOL_NEED   := $(if $(filter-out doctor session-export session-summary session-health premise-advisory-rate analyze session-bundle,$(POOL_GOALS)),env$(COMMA)ssh,env$(COMMA)ssh?)
-ifeq ($(POOL_PICK),pool)
-ifneq ($(POOL_GOALS),)
-$(POOL_GOALS): __pool_dispatch ;
-__pool_dispatch:
-	@bash "$(REPO)/scripts/box.sh" --pool-run '$(POOL_NEED)' -- $(MAKE) --no-print-directory $(POOL_GOALS) $(MAKEOVERRIDES)
-endif
-endif

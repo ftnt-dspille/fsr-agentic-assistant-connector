@@ -67,8 +67,7 @@ env_file = "{tmp_path / '.env.alpha'}"
 def _env(reg, **kw):
     e = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"),
          "PYFSR_INSTANCES": str(reg / "instances.toml"), "PYFSR_PY": sys.executable,
-         "FSR_BOX_ALLOW": "alpha web inline ghost", "FSR_BOX_CACHE": str(reg / "cache"),
-         "FSR_LEASE_DIR": str(reg / "leases")}
+         "FSR_BOX_ALLOW": "alpha web inline ghost", "FSR_BOX_CACHE": str(reg / "cache")}
     if os.environ.get("PYTHONPATH"):
         e["PYTHONPATH"] = os.environ["PYTHONPATH"]
     e.update(kw)
@@ -307,31 +306,9 @@ def test_deploy_chain_release_path_is_refused_on_a_stable_box(role_reg):
     assert r.returncode == 2 and "STABLE box" in r.stderr
 
 
-def test_a_push_takes_the_box_lease_and_another_holders_push_is_refused(role_reg):
-    a = _run(role_reg, need="env,ssh,push", BOX="inline", FSR_LEASE_HOLDER="tree:a")
-    assert a.returncode == 0, a.stderr
-    assert "box lease: inline held by tree:a" in a.stderr
-    b = _run(role_reg, need="env,ssh,push", BOX="inline", FSR_LEASE_HOLDER="tree:b")
-    assert b.returncode == 2 and "held by tree:a" in b.stderr
-    assert "BOX=" not in b.stdout
-    # A read-only need is not gated by the lease.
-    assert _run(role_reg, need="env", BOX="inline", FSR_LEASE_HOLDER="tree:b").returncode == 0
-
-
-def test_a_widget_push_leases_per_widget_so_a_different_widget_never_waits(role_reg):
-    # Another agent holds the whole box: a widget-only push does not wait for it.
-    assert _run(role_reg, need="env,ssh,push", BOX="inline", FSR_LEASE_HOLDER="tree:a").returncode == 0
-    w1 = _run(role_reg, need="env,ssh,push", BOX="inline", FSR_LEASE_HOLDER="tree:b",
-              FSR_LEASE_SCOPE="widgetOne")
-    assert w1.returncode == 0, w1.stderr
-    assert "box lease: inline held by tree:b" in w1.stderr
-    # A different agent pushing a different widget to the same box is not blocked.
-    w2 = _run(role_reg, need="env,ssh,push", BOX="inline", FSR_LEASE_HOLDER="tree:c",
-              FSR_LEASE_SCOPE="widgetTwo")
-    assert w2.returncode == 0, w2.stderr
-    # The same widget by another agent is refused, and the message says why.
-    w3 = _run(role_reg, need="env,ssh,push", BOX="inline", FSR_LEASE_HOLDER="tree:c",
-              FSR_LEASE_SCOPE="widgetOne")
-    assert w3.returncode == 2 and "held by tree:b" in w3.stderr and "widget widgetOne" in w3.stderr
-    # The whole-box holder is still refused for another whole-box push.
-    assert _run(role_reg, need="env,ssh,push", BOX="inline", FSR_LEASE_HOLDER="tree:c").returncode == 2
+def test_a_push_takes_no_lease_and_two_callers_both_pass(role_reg):
+    # There are no box leases: sharing a box goes through the root repo's integration branch.
+    for holder in ("tree:a", "tree:b"):
+        r = _run(role_reg, need="env,ssh,push", BOX="inline", FSR_LEASE_HOLDER=holder)
+        assert r.returncode == 0, r.stderr
+        assert "box lease" not in r.stderr
