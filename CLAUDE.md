@@ -25,6 +25,11 @@ promises, so most product cards land here:
 - **P3 reach** -- drive agent-bound on-prem targets and return the real result.
 - (**P4 bottle it** lives mostly in the framework; `chat_turn` -> offer card is the delivery path.)
 
+**Effort matches the ask**, in every agentic step (triage, hunt, build, playbook, Monitor): a
+one-fact question gets a direct answer, not a full hunt ending on a verdict card. The model decides
+the scope, the loop enforces it; no regex or keyword matching on the analyst's words (it breaks in
+other languages). A mismatch is a product bug, not a flaky test.
+
 ## Where work is tracked
 
 Board, roadmap and card ops are in the root repo's `CLAUDE.md` (claim a card before working it; card
