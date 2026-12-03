@@ -879,9 +879,10 @@
           "options": [
             "approve",
             "reject",
-            "choice"
+            "choice",
+            "dismiss"
           ],
-          "description": "approve/reject an action_card, or 'choice' to answer a choice_card."
+          "description": "approve/reject an action_card, 'choice' to answer a choice_card, or 'dismiss' to set aside a staged shadow card without recording a readiness decision."
         },
         {
           "name": "card_id",

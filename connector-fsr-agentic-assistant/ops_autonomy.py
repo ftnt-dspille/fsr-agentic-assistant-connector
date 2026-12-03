@@ -882,6 +882,12 @@ def _rule_matrix(rows: list[dict]) -> dict[str, dict]:
             "would_not_act_approved": 0, "would_not_act_rejected": 0,
             "undecided": 0})
         human = r.get("human")
+        # Only a decision a human reviewer made counts toward readiness. The
+        # enforcing policy approves its own card as system:autonomy (and an
+        # undone action keeps that row), so it is not a reviewer agreeing with
+        # the rule; a dismissed card was set aside without a verdict.
+        if human == "dismiss" or r.get("actor") == _AUTONOMY_ACTOR:
+            continue
         if human not in ("approve", "reject"):
             agg["undecided"] += 1
             continue

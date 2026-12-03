@@ -1188,6 +1188,19 @@ def chat_poll(config: dict, params: dict) -> dict:
     return poll_resp
 
 
+def _is_shadow_card(storage, params: dict) -> bool:
+    """True when the card this resume names is a stored card the autonomy
+    policy staged (it carries a policy rule) and has not already run."""
+    cid = params.get("card_id") or params.get("approval_id")
+    sid = params.get("session_id")
+    if not sid or not cid:
+        return False
+    card = storage.get_card(sid, cid) or {}
+    pol = card.get("policy")
+    return (isinstance(pol, dict) and bool(pol.get("rule"))
+            and not card.get("enforced"))
+
+
 def chat_resume(config: dict, params: dict, *,
                 _policy_decider: str | None = None) -> dict:
     """Resume a paused turn. Two mechanisms:
@@ -1206,9 +1219,10 @@ def chat_resume(config: dict, params: dict, *,
     _validate_model(ChatResumeParams, params or {})
     _check_health(config)
     decision = _require(params, "decision")
-    if decision not in ("approve", "reject", "choice", "accept", "decline"):
+    if decision not in ("approve", "reject", "choice", "accept", "decline",
+                        "dismiss"):
         raise ConnectorError(
-            "decision must be approve|reject|choice|accept|decline, got "
+            "decision must be approve|reject|choice|accept|decline|dismiss, got "
             f"{decision!r}")
 
     # The materializer's allow-list is module-level state, per uwsgi worker.
@@ -1254,10 +1268,15 @@ def chat_resume(config: dict, params: dict, *,
                                                initiator_may_decide=True)
             if refusal is not None:
                 return refusal
+        if decision == "dismiss" and not _is_shadow_card(storage, params):
+            return _err("not_dismissable", "Only a card staged by the autonomy "
+                        "policy can be dismissed; approve or reject this one.")
         _decider_token = _DECIDER.set(_approver_label(verified, params))
         claim = _claim_decision(storage, params, decision, verified)
         if claim and claim.get("prior"):
             return _already_decided(claim["card_id"], claim["prior"])
+        if decision == "dismiss":
+            return {"ok": True, "dismissed": True, "card_id": params.get("card_id")}
         out = _chat_resume_routes(config, params, decision, storage,
                                   gateway, provider)
         if claim and isinstance(out, dict) and out.get("ok") is False:

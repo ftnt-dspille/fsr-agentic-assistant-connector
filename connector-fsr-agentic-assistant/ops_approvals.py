@@ -22,7 +22,7 @@ from .ops_usage import list_usage
 
 # Decisions that act on a card. `choice` answers a question and may be asked
 # again; these approve, refuse, save or drop something, exactly once.
-_ONCE_DECISIONS = ("approve", "reject", "accept", "decline")
+_ONCE_DECISIONS = ("approve", "reject", "accept", "decline", "dismiss")
 
 
 #: Who decided the card the current resume answers, for the approved

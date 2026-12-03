@@ -146,3 +146,49 @@ def test_a_refused_approval_for_a_missing_config_pick_leaves_the_card_open(ops, 
     out = _resume(ops, card="c9")
     assert out["ok"] is False and out["error"]["code"] == "config_required"
     assert box.st.card_decision("s1", "c9") is None, "the card must stay undecided"
+
+
+# ---- dismissing a staged shadow card records no readiness decision ----------
+
+def _staged(box, cid="c1", with_policy=True):
+    card = {"type": "action_card", "id": cid, "connector": "fortigate-firewall",
+            "operation": "block_ip_new", "args": {"ip_addresses": "203.0.113.9"}}
+    if with_policy:
+        card["policy"] = {"rule": "block-external-ip", "outcome": "would_act",
+                          "mode": "shadow", "targets": ["203.0.113.9"]}
+    box.st.save_card("s1", card)
+
+
+def test_dismissing_a_shadow_card_closes_it_without_a_readiness_decision(ops, box):
+    _staged(box)
+    out = _resume(ops, "dismiss", actor={"name": "Lead Analyst"})
+    assert out["ok"] is True and out["dismissed"] is True
+    assert box.runs == []                      # nothing executed, no turn resumed
+    (rule,) = ops.list_shadow_decisions({}, {})["rules"]
+    assert rule["would_act_approved"] == 0 and rule["would_act_rejected"] == 0
+    # The audit still shows who dismissed it.
+    (row,) = box.st.audit_decisions(0, 2e12)
+    assert row["decision"] == "dismiss" and row["actor"] == "Lead Analyst"
+    assert box.st.card_decision("s1", "c1")["decision"] == "dismiss"
+
+
+def test_a_dismissed_card_cannot_then_be_approved(ops, box):
+    _staged(box)
+    _resume(ops, "dismiss")
+    again = _resume(ops, "approve")
+    assert again["ok"] is False and again["error"]["code"] == "already_decided"
+    assert box.runs == []
+
+
+def test_a_real_reject_still_records_the_decision(ops, box):
+    _staged(box)
+    assert _resume(ops, "reject")["ok"] is True
+    (rule,) = ops.list_shadow_decisions({}, {})["rules"]
+    assert rule["would_act_rejected"] == 1
+
+
+def test_only_a_staged_shadow_card_can_be_dismissed(ops, box):
+    _staged(box, with_policy=False)
+    out = _resume(ops, "dismiss")
+    assert out["ok"] is False and out["error"]["code"] == "not_dismissable"
+    assert box.st.card_decision("s1", "c1") is None

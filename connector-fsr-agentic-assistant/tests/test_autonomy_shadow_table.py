@@ -215,3 +215,32 @@ def test_a_bad_policy_is_ignored_and_never_raises(ops, st, monkeypatch, loaded):
     ops._bind_autonomy_policy("s1")   # must not raise
     from fsr_playbooks.llm.autonomy import get_turn_policy
     assert get_turn_policy() is None
+
+
+# ---- readiness counts only decisions a human reviewer made ------------------
+
+def test_the_policys_own_enforced_action_is_not_a_reviewed_decision(ops, st):
+    """The enforcing policy approves its own card as system:autonomy. That row
+    is not a reviewer agreeing with the rule, so it must not count toward the
+    rule's readiness, and undoing the action must not leave it counted."""
+    st.save_card("s1", _card("c1", "would_act"))
+    st.save_card("s1", _card("c2", "would_act"))
+    st.claim_card_decision("s1", "c1", "approve", "system:autonomy")   # enforced
+    st.claim_card_decision("s1", "c2", "approve", "Lead Analyst")       # a human
+
+    (rule,) = ops.list_shadow_decisions({}, {})["rules"]
+    assert rule["would_act_approved"] == 1
+    assert rule["undecided"] == 0
+
+    mon = sys.modules["_fsrpb_conn.ops_monitor"]
+    matrix = ops._rule_matrix(st.shadow_decisions(0))
+    out = mon.rule_readiness(matrix["block-external-ip"]["would_act_approved"],
+                             matrix["block-external-ip"]["would_act_rejected"], 0, 0, 0, 0)
+    assert out["sample"] == 1
+
+
+def test_an_enforced_row_stays_visible_in_the_decisions_list(ops, st):
+    st.save_card("s1", _card("c1", "would_act"))
+    st.claim_card_decision("s1", "c1", "approve", "system:autonomy")
+    (d,) = ops.list_shadow_decisions({}, {})["decisions"]
+    assert d["actor"] == "system:autonomy" and d["human"] == "approve"
