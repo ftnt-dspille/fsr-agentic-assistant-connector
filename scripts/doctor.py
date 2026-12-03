@@ -347,14 +347,11 @@ def check_llm_gateway() -> list[Check]:
                      f"{len(ids)} model(s), {time.monotonic() - t0:.1f}s")]
         # The list rotates. A model id that left it 403s as "not allowed for
         # this virtual key", which reads like a broken harness.
-        # Every model a local tier will call, not just FRANK_MODEL: on 10-08
-        # the key lost LOOP_MODEL's deepseek while doctor said PASS ("tested"
-        # is a catalog fact; whether this key may CALL it is a gateway fact).
+        # Whether this key may CALL the model is a gateway fact, not a catalog
+        # fact ("tested"): a model that left the key's list 403s.
         wants = [("FRANK_MODEL",
                   os.environ.get("FRANK_MODEL") or _frank_env().get("FRANK_MODEL", ""),
-                  "make models; set FRANK_MODEL in the framework .env"),
-                 ("LOOP_MODEL", os.environ.get("LOOP_MODEL") or _loop_model_default(),
-                  "make models; change LOOP_MODEL's default in scripts/loop.sh")]
+                  "make models; set FRANK_MODEL in the framework .env")]
         for label, want, fix in wants:
             if want and want not in ids:
                 out.append(Check("local", label, "FAIL",
@@ -377,14 +374,6 @@ def check_llm_gateway() -> list[Check]:
 # failures could not be attributed. Each line says which model a tier uses and
 # whether model_catalog has measured it (`matrix MODE=gate REPEAT=3`).
 
-def _loop_model_default() -> str:
-    """LOOP_MODEL's default, read from loop.sh -- the one place it is set."""
-    import re
-    m = re.search(r'LOOP_MODEL="\$\{LOOP_MODEL:-([^}"]+)\}"',
-                  (ROOT / "scripts" / "loop.sh").read_text())
-    return m.group(1) if m else ""
-
-
 def _model_check(area: str, tier: str, model: str, provider: str | None) -> Check:
     from fsr_playbooks.llm import model_catalog as mc
     if not model:
@@ -401,9 +390,7 @@ def _model_check(area: str, tier: str, model: str, provider: str | None) -> Chec
 
 def check_local_models() -> list[Check]:
     frank = os.environ.get("FRANK_MODEL") or _frank_env().get("FRANK_MODEL", "")
-    loop = os.environ.get("LOOP_MODEL") or _loop_model_default()
-    return [_model_check("local", "sweeps (FRANK_MODEL)", frank, "frank"),
-            _model_check("local", "loop smoke (LOOP_MODEL)", loop, "frank")]
+    return [_model_check("local", "sweeps (FRANK_MODEL)", frank, "frank")]
 
 
 def _box_models(c, test_config: str | None) -> list[Check]:
@@ -706,12 +693,12 @@ def _widget_on_box(c) -> Check:
                None)
     if not box:
         return Check("box", "widget version", "FAIL", "agenticAssistant not installed",
-                     "make ship-widget WIDGET=agenticAssistant")
+                     "make dev-ship BOX=<alias> (after make integrate)")
     if box == local:
         return Check("box", "widget version", "PASS", f"box = tree = {box}")
     return Check("box", "widget version", "WARN",
                  f"box runs {box}, tree is {local}: the live sweep drives {box}",
-                 "make ship-widget WIDGET=agenticAssistant")
+                 "make dev-ship BOX=<alias> (after make integrate)")
 
 
 def _integrations(c) -> list[Check]:

@@ -91,7 +91,7 @@ def test_versions_compare_numerically():
     assert doctor._vkey("0.5.163") > doctor._vkey("0.5.9")
 
 
-@pytest.mark.parametrize("script", ["loop.sh", "dev_push.sh", "ship_dev.sh"])
+@pytest.mark.parametrize("script", ["dev_push.sh", "ship_dev.sh"])
 def test_dev_loop_scripts_parse(script):
     r = subprocess.run(["bash", "-n", str(ROOT / "scripts" / script)],
                        capture_output=True, text=True)
@@ -108,10 +108,6 @@ def test_dev_push_verifies_by_build_id_not_version():
 # --- which model each tier runs ------------------------------------------------
 # Three tiers ran three models on 2026-09-27 and doctor named one; failures
 # could not be attributed. Every tier's model is now a line with its catalog tier.
-
-def test_loop_model_default_is_read_from_loop_sh():
-    assert doctor._loop_model_default(), "loop.sh no longer sets LOOP_MODEL's default"
-
 
 def test_model_check_grades_by_catalog_tier():
     assert doctor._model_check("box", "t", "gpt-5.4-mini", "openai").status == "PASS"
@@ -224,17 +220,15 @@ class _Resp:
         return self._body
 
 
-def test_gateway_check_fails_a_loop_model_the_key_cannot_call(monkeypatch):
-    # The key lost LOOP_MODEL's model while doctor checked only FRANK_MODEL,
-    # so `make loop`'s agent smoke 403'd behind a PASS.
+def test_gateway_check_fails_a_model_the_key_cannot_call(monkeypatch):
+    # A model that left the key's list 403s behind a catalog PASS.
     monkeypatch.setattr(doctor, "_frank_creds", lambda: ("https://gw.example/v1", "k"))
     monkeypatch.setattr(doctor.urllib.request, "urlopen",
                         lambda *a, **k: _Resp(["coding-b200/eco"]))
-    monkeypatch.setenv("FRANK_MODEL", "coding-b200/eco")
-    monkeypatch.setenv("LOOP_MODEL", "coding-b200/gone-model")
+    monkeypatch.setenv("FRANK_MODEL", "coding-b200/gone-model")
     by = {c.name: c for c in doctor.check_llm_gateway()}
-    assert by["FRANK_MODEL"].status == "PASS"
-    assert by["LOOP_MODEL"].status == "FAIL" and "gone-model" in by["LOOP_MODEL"].detail
+    assert by["FRANK_MODEL"].status == "FAIL" and "gone-model" in by["FRANK_MODEL"].detail
+    assert "LOOP_MODEL" not in by
 
 
 def test_framework_import_expects_the_resolved_checkout(monkeypatch, tmp_path):

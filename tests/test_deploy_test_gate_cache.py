@@ -63,7 +63,7 @@ def test_every_ship_path_that_runs_make_test_skips_the_tooling_suites():
     """A ship runs only the tests of what it ships. The tooling suites belong to the
     repo's own gate (`make test` by hand, pre-push), so each ship script that calls
     `make test` must pass SKIP_TOOLING_TESTS (opt back in with FULL_GATE=1)."""
-    for name in ("deploy.sh", "loop.sh"):
+    for name in ("deploy.sh",):
         src = (ROOT / "scripts" / name).read_text()
         calls = [ln for ln in src.splitlines()
                  if "make" in ln and " test" in ln and not ln.lstrip().startswith("#")

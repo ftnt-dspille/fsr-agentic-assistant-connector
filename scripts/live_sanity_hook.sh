@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Post-push live sanity: hands off to the widgets repo's scripts/live-sanity.sh,
 # the ONE implementation (checks, verdict, stamps). Called as the last step of
-# deploy.sh, loop.sh and ship_dev.sh with the already-resolved box in BOX.
+# deploy.sh and ship_dev.sh with the already-resolved box in BOX.
 #   live_sanity_hook.sh <repo dir>...   the checkouts THIS push put on the box;
 #                                       each gets a live-sanity stamp for its HEAD
 # SKIP_LIVE_SANITY=1 opts out, but needs SKIP_LIVE_SANITY_REASON (logged, listed in
@@ -18,7 +18,7 @@ if [[ ! -f "$WIDGETS_ROOT/scripts/live-sanity.sh" ]]; then
     exit 0
 fi
 stamp="$(IFS=:; echo "$*")"
-# WIDGETS here is the widget SCOPE (empty = all), not the repo path loop.sh uses.
+# WIDGETS here is the widget SCOPE (empty = all), not a repo path.
 BOX="${BOX:-}" CONN_REPO="$ROOT" \
 WIDGETS="${LIVE_SANITY_WIDGETS:-}" LIVE_SANITY_STAMP_REPOS="$stamp" \
     bash "$WIDGETS_ROOT/scripts/live-sanity.sh"
