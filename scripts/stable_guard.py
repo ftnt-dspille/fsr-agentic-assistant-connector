@@ -18,6 +18,9 @@ This guard refuses the install unless every condition below holds:
   4. Each HEAD has a VERIFIED, clean live-sanity stamp taken on an EXPERIMENTAL
      box (the stamp's `box` alias must read role = "experimental"). A stable box
      never proves its own code; the proof is the experimental run of that commit.
+     The batch stamp that make batch-ship writes (${FSR_BATCH_DIR:-~/.cache/fsr-batch}/stamp.json:
+     box, verdict, the five heads) proves a head too, when its verdict is VERIFIED, it lists
+     that head, and its box reads role = experimental.
      A HEAD with no stamp at all is also accepted when the newest ancestor that
      has such a stamp (looked for in the last 200 commits) is separated from HEAD
      only by tooling paths, classified as make promote classifies them: the root
@@ -188,11 +191,46 @@ TOOLING_PATHS = ".github/tooling-paths"
 WALK_LIMIT = 200   # how many commits back to look for a stamped ancestor
 
 
-def _stamp_problem(spec: RepoSpec, sha: str, stamp_dir: Path,
+def default_batch_stamp() -> Path:
+    return Path(os.environ.get("FSR_BATCH_DIR") or Path.home() / ".cache" / "fsr-batch") / "stamp.json"
+
+
+def _batch_problem(sha: str, batch_stamp: Path | None,
                    role_of: Callable[[str], str]) -> tuple[bool, list[str]]:
+    """(ok, reasons) for the batch stamp written by batch-ship: ok when it reads VERIFIED,
+    lists `sha` among its heads and its box reads role = experimental. A missing stamp, or
+    one that does not name `sha`, gives no reasons (it simply is not a proof of this head)."""
+    if batch_stamp is None or not batch_stamp.is_file():
+        return False, []
+    try:
+        st = json.loads(batch_stamp.read_text())
+    except (OSError, ValueError) as exc:
+        return False, [f"unreadable batch stamp ({exc})"]
+    heads = st.get("heads") or []
+    if isinstance(heads, dict):
+        heads = list(heads.values())
+    if sha not in heads:
+        return False, []
+    box = str(st.get("box") or "")
+    if st.get("verdict") != "VERIFIED":
+        return False, [f"batch stamp on box {box or '?'} reads {st.get('verdict')!r}, not VERIFIED"]
+    role = role_of(box)
+    if role != "experimental":
+        return False, [f"VERIFIED batch stamp is from box {box or '?'} (role {role}); "
+                       f"a stable box never proves its own code"]
+    return True, []
+
+
+def _stamp_problem(spec: RepoSpec, sha: str, stamp_dir: Path,
+                   role_of: Callable[[str], str],
+                   batch_stamp: Path | None = None) -> tuple[bool, list[str]]:
     """(ok, reasons) for the stamp files of `sha`: ok only for a VERIFIED, clean stamp
-    whose box reads role = experimental. No stamp file at all gives ([], reasons empty)."""
-    reasons: list[str] = []
+    whose box reads role = experimental, or a VERIFIED batch stamp naming `sha` from such
+    a box. No stamp file at all gives ([], reasons empty)."""
+    ok, batch_reasons = _batch_problem(sha, batch_stamp, role_of)
+    if ok:
+        return True, []
+    reasons: list[str] = list(batch_reasons)
     for f in _stamp_files(stamp_dir, stamp_name(spec.path), sha):
         try:
             st = json.loads(f.read_text())
@@ -254,11 +292,11 @@ def shipped_paths(spec: RepoSpec, base: str, head: str) -> tuple[list[str], str]
 
 
 def stamped_ancestor(spec: RepoSpec, head: str, stamp_dir: Path,
-                     role_of: Callable[[str], str]) -> str | None:
+                     role_of: Callable[[str], str], batch_stamp: Path | None = None) -> str | None:
     """The newest ancestor of HEAD (within WALK_LIMIT commits) with a valid stamp."""
     r = _git(spec.path, "rev-list", f"--max-count={WALK_LIMIT + 1}", head)
     for sha in r.stdout.split()[1:]:
-        if _stamp_problem(spec, sha, stamp_dir, role_of)[0]:
+        if _stamp_problem(spec, sha, stamp_dir, role_of, batch_stamp)[0]:
             return sha
     return None
 
@@ -278,16 +316,17 @@ def reprove_hint(name: str) -> str:
 
 
 def check_stamp(spec: RepoSpec, head: str, stamp_dir: Path,
-                role_of: Callable[[str], str], notes: list[str] | None = None) -> list[str]:
+                role_of: Callable[[str], str], notes: list[str] | None = None,
+                batch_stamp: Path | None = None) -> list[str]:
     """A VERIFIED, clean stamp for HEAD whose box reads role = experimental. A HEAD with no
     stamp file at all is also accepted when only tooling paths lie between it and the newest
     stamped ancestor (a tooling-only promote has no box stamp; CI proved it)."""
-    ok, reasons = _stamp_problem(spec, head, stamp_dir, role_of)
+    ok, reasons = _stamp_problem(spec, head, stamp_dir, role_of, batch_stamp)
     if ok:
         return []
     fix = reprove_hint(spec.name)
     if not reasons:
-        anc = stamped_ancestor(spec, head, stamp_dir, role_of)
+        anc = stamped_ancestor(spec, head, stamp_dir, role_of, batch_stamp)
         if anc is None:
             reasons.append(f"no live-sanity stamp, and none on its last {WALK_LIMIT} ancestors")
         else:
@@ -314,7 +353,8 @@ def box_role(alias: str) -> str:
 
 
 def guard(box: str, specs: list[RepoSpec], stamp_dir: Path,
-          role_of: Callable[[str], str] = box_role, *, detached_ok: bool = False) -> Report:
+          role_of: Callable[[str], str] = box_role, *, detached_ok: bool = False,
+          batch_stamp: Path | None = None) -> Report:
     rep = Report()
     if not box:
         rep.problems.append("no BOX=<alias>. There is no default box.")
@@ -331,7 +371,7 @@ def guard(box: str, specs: list[RepoSpec], stamp_dir: Path,
             continue
         rep.heads[spec.name] = head
         rep.problems += check_remote_main(spec, head)
-        stamp_problems = check_stamp(spec, head, stamp_dir, role_of, rep.notes)
+        stamp_problems = check_stamp(spec, head, stamp_dir, role_of, rep.notes, batch_stamp)
         if stamp_problems:
             rep.unproven.append(spec.name)
         rep.problems += stamp_problems
@@ -349,6 +389,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--framework", required=True, type=Path)
     ap.add_argument("--conn", required=True, type=Path)
     ap.add_argument("--stamp-dir", type=Path, default=None)
+    ap.add_argument("--batch-stamp", type=Path, default=None,
+                    help="the batch-ship stamp (default ${FSR_BATCH_DIR:-~/.cache/fsr-batch}/stamp.json)")
     ap.add_argument("--json", action="store_true",
                     help="print one JSON object on stdout: {ok, problems, unproven} (unproven = repos whose stamp can be re-proved)")
     ap.add_argument("--promoted-source", action="store_true",
@@ -360,7 +402,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"make stable: cannot read the package inputs: {exc}", file=sys.stderr)
         return 2
     rep = guard(args.box, specs,
-                args.stamp_dir or default_stamp_dir(), detached_ok=args.promoted_source)
+                args.stamp_dir or default_stamp_dir(), detached_ok=args.promoted_source,
+                batch_stamp=args.batch_stamp or default_batch_stamp())
     if args.json:
         print(json.dumps({"ok": rep.ok, "problems": rep.problems, "unproven": rep.unproven, "heads": rep.heads}))
         return 0 if rep.ok else 1
