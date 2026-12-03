@@ -80,7 +80,7 @@ def test_python_resolver_follows_the_same_order(tmp_path, monkeypatch):
 
 def test_no_script_rederives_the_framework_path():
     """The sibling-path derivation lives in framework_dir.sh only."""
-    for name in ("deploy.sh", "deploy_chain.sh", "ship_dev.sh", "loop.sh"):
+    for name in ("deploy.sh", "deploy_chain.sh", "ship_dev.sh"):
         src = (ROOT / "scripts" / name).read_text()
         assert "../../fsr-playbook-framework" not in src, name
         assert "framework_dir.sh" in src, name

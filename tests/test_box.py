@@ -285,7 +285,7 @@ def test_stable_install_path_reads_the_box_without_the_push_token(role_reg):
 
 
 @pytest.mark.parametrize("script,args", [
-    ("dev_push.sh", []), ("ship_dev.sh", []), ("loop.sh", []),
+    ("dev_push.sh", []), ("ship_dev.sh", []),
     ("deploy.sh", ["--bump", "none", "--no-test"]), ("deploy_chain.sh", ["--dry-run"]),
 ])
 def test_every_push_script_refuses_a_stable_box_before_doing_anything(role_reg, script, args):

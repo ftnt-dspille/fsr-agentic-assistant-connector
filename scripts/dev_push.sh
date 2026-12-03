@@ -111,12 +111,11 @@ fi
 # tree is never touched), a conflict stops the push before anything is copied, and the record is
 # updated once the box runs the result. This script then runs again from the tree to deploy.
 # dev-ship (BR_SKIP) does the same job for integration heads itself.
-BR_SH="${BOX_RECORD_SH:-${FSR_ALL_WIDGETS:-$HOME/WebstormProjects/fsr_all_widgets}/scripts/box_record.sh}"   # lives in the widgets root repo
-if [[ -z "${BR_PREPARED:-}" && -z "${BR_SKIP:-}" && ! -f "$BR_SH" ]]; then
-    echo "!! additive deploy guard NOT run: $BR_SH not found (the widgets root checkout is behind). This deploy may replace another agent's work on the box." >&2
+# The guard itself always comes from the root repo's remote main (box_record_main.sh), never from the deployer's tree.
+source "$(dirname "${BASH_SOURCE[0]}")/box_record_main.sh"
+if [[ -z "${BR_PREPARED:-}" && -z "${BR_SKIP:-}" ]] && ! br_main_load; then
+    :   # br_main_load said why, loudly; the deploy goes on unguarded only when main has no guard at all
 elif [[ -z "${BR_PREPARED:-}" && -z "${BR_SKIP:-}" ]]; then
-    # shellcheck source=/dev/null
-    source "$BR_SH"
     br_init "$BOX" || exit 2
     trap 'br_cleanup; declare -F framework_at_main_cleanup >/dev/null && framework_at_main_cleanup' EXIT
     br_lock_take || exit 1

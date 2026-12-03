@@ -107,7 +107,7 @@ export BOX_ENV BOX_SSH BOX_SSH_BIN
 export PATH := $(BOX_SSH_BIN):$(PATH)
 unexport ENV FSR_ENV SSH_HOST
 endif
-BOX_TARGETS := deploy release-ship ship-install verify dev-push loop ship-dev ship-dev-status ship-dev-restore live quick-live live-rows live-writes live-integration live-autonomy live-holds p3-proof ship-accept warmup health ssh workers logs bridge-check mcp-bridge-check configure eval-selfcheck eval-s1 eval-effect session-export plant release-scores box-prep
+BOX_TARGETS := deploy release-ship ship-install verify dev-push ship-dev ship-dev-status ship-dev-restore live quick-live live-rows live-writes live-integration live-autonomy live-holds p3-proof ship-accept warmup health ssh workers logs bridge-check mcp-bridge-check configure eval-selfcheck eval-s1 eval-effect session-export plant release-scores box-prep
 BUMP        ?= patch
 BOX_INTEG   := /opt/cyops-integrations/integrations
 BOX_PY      := /opt/cyops/configs/integrations/packages/integrations_env/bin/python
@@ -117,7 +117,7 @@ define with_env
 set -a; . "$(BOX_ENV)"; set +a; PATH="$(VENV)/bin:$$PATH"
 endef
 
-.PHONY: box-prep check integrate dev-ship batch-ship ship-install framework-path session-export session-import session-summary setup live live-autonomy live-holds known-answer quality-gate loop dev-push quick-live doctor test mutants hooks ship-dev ship-dev-status ship-dev-restore regrade help deploy release-ship ship-widget build verify warmup health ssh workers logs bridge-check matrix bump-framework local-turn live-utterances preflight t1-scenarios tool-sweep conv conv-suite models live-integration p3-proof ship-accept live-rows live-writes eval-s1 eval-effect configure eval-ab plant release-scores provision
+.PHONY: box-prep check integrate dev-ship batch-ship ship-install framework-path session-export session-import session-summary setup live live-autonomy live-holds known-answer quality-gate dev-push quick-live doctor test mutants hooks ship-dev ship-dev-status ship-dev-restore regrade help deploy release-ship build verify warmup health ssh workers logs bridge-check matrix bump-framework local-turn live-utterances preflight t1-scenarios tool-sweep conv conv-suite models live-integration p3-proof ship-accept live-rows live-writes eval-s1 eval-effect configure eval-ab plant release-scores provision
 
 # --- The three commands live in the root repo (scripts/check.sh, integrate.sh, dev_ship.sh, batch_ship.sh);
 # these forward there. The old connector install is `make ship-install` (the release path, user-run).
@@ -420,8 +420,6 @@ session-bundle: ## One session -> one review file (SESSION=<id> [TURN=n] [OUT=fi
 #                  + connector ship, in the one order that is safe. Start here.
 #   ship         → CONNECTOR only, onto the BOX=<name> box (no default box; pyfsr registry via scripts/box.sh).
 #                  Assumes the pinned framework is already published.
-#   ship-widget  → WIDGET via the harness's canonical ship-verify, onto whatever
-#                  the harness .env points at (its own env file -- NOT $(BOX_ENV)).
 FW ?=
 deploy: ## THE deploy command: ship the connector (version self-corrects). Add FW=next|X.Y.Z only when you changed the framework (that publishes to PyPI). No FW = ship against the current pin.
 	@bash "$(REPO)/scripts/deploy_chain.sh" $(if $(FW),--fw $(FW),) --bump $(BUMP) $(if $(NOTES),--notes "$(NOTES)",)
@@ -476,12 +474,9 @@ verify: ## Probe health_check until the worker set settles; assert every worker 
 	@$(with_env); $(PY) "$(REPO)/scripts/verify_workers.py"
 
 # --- the dev loop: speed first ------------------------------------------------
-# For building the agent. Local (your Python + Frank) -> copy the working trees
-# onto the box -> ~35s live smoke. Releases are NOT this: `make deploy`
-# (tag, PyPI, CI) and the full UI sweep. See scripts/loop.sh for the stages.
-loop: ## THE dev command: local tests + Frank agent smoke -> dev-push -> live smoke (~2-3 min). LOCAL_ONLY=1 SKIP_LOCAL=1 NO_AGENT=1 WIDGET=1|0
-	@VIA_LOOP=1 bash "$(REPO)/scripts/loop.sh"
-
+# `make check` (no box), then `make integrate` + `make dev-ship BOX=` (root repo). dev-push and ship-dev
+# below are internal (dev-ship calls them; status/restore are used directly). Releases are NOT this:
+# `make deploy` (tag, PyPI, CI) and the full UI sweep.
 dev-push: ## Copy framework + connector WORKING TREES onto the BOX=<alias> box, install unmet requirements.txt pins, one recycle, wait for every worker on this build (seconds, not a release). SYNC=tar: for boxes whose sudo user cannot rsync (fortidemo labuser allowlist); same trees via allowlisted tar+find+rm
 	@bash "$(REPO)/scripts/dev_push.sh"
 
@@ -603,5 +598,3 @@ release-scores: ## S1 haystack gate: plant per-run needles in every source that 
 matrix: ## Drive the live prompt/flow matrix (T1-T10/P1-P5) through the deployed widget
 	@$(MAKE) -C "$(WIDGETS)" test-matrix-live BOX=$(RESOLVED_BOX)
 
-ship-widget: ## Ship the WIDGET: canonical lint→unit→e2e→deploy→live-sweep (WIDGET=agenticAssistant BUMP=patch). Deploys to the harness .env box.
-	@$(MAKE) -C "$(WIDGETS)" ship-verify WIDGET=$(or $(WIDGET),agenticAssistant) BUMP=$(BUMP)
