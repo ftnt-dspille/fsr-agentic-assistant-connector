@@ -463,3 +463,65 @@ def test_the_report_names_the_repos_whose_stamp_can_be_reproved(world):
     rep = world.run()
     assert rep.unproven == ["conn_main"]
     assert world.run().unproven == ["conn_main"] and world.run().ok is False
+
+
+# --- the batch stamp written by make batch-ship also proves a head ---------------------------
+
+def _batch(world, heads, box="exp-box", verdict="VERIFIED", name="stamp.json"):
+    f = world.stamps.parent / "batch" / name
+    f.parent.mkdir(exist_ok=True)
+    f.write_text(json.dumps({"box": box, "verdict": verdict, "heads": heads,
+                             "timestamp": "2026-11-16T00:00:00Z"}))
+    return f
+
+
+def _no_per_head_stamps(world):
+    for name in world.all_repos():
+        shutil.rmtree(world.stamps / name, ignore_errors=True)
+
+
+def _heads(world):
+    return [git(p, "rev-parse", "HEAD") for p in world.all_repos().values()]
+
+
+def test_a_verified_batch_stamp_from_an_experimental_box_proves_every_head_it_names(world):
+    _no_per_head_stamps(world)
+    assert not world.run().ok          # control: no per-head stamp, no batch stamp
+    rep = world.run(batch_stamp=_batch(world, _heads(world)))
+    assert rep.ok, _joined(rep)
+
+
+def test_a_batch_stamp_that_does_not_name_the_head_does_not_prove_it(world):
+    _no_per_head_stamps(world)
+    heads = _heads(world)
+    rep = world.run(batch_stamp=_batch(world, ["f" * 40] + heads[1:]))
+    assert not rep.ok and "no live-sanity stamp" in _joined(rep)
+
+
+def test_a_batch_stamp_that_is_not_verified_does_not_prove_the_head(world):
+    _no_per_head_stamps(world)
+    rep = world.run(batch_stamp=_batch(world, _heads(world), verdict="FAIL"))
+    assert not rep.ok and "not VERIFIED" in _joined(rep)
+
+
+def test_a_batch_stamp_from_the_stable_box_does_not_prove_the_head(world):
+    _no_per_head_stamps(world)
+    rep = world.run(batch_stamp=_batch(world, _heads(world), box="stable-box"))
+    assert not rep.ok and "stable box never proves" in _joined(rep)
+
+
+def test_a_batch_stamp_does_not_lift_the_other_refusals(world):
+    _no_per_head_stamps(world)
+    b = _batch(world, _heads(world))
+    assert "not stable" in _joined(world.run(box="exp-box", batch_stamp=b))
+    (world.monorepo / "scripts" / "wip.txt").write_text("x\n")
+    assert "not clean" in _joined(world.run(batch_stamp=b))
+    (world.monorepo / "scripts" / "wip.txt").unlink()
+    git(world.widgets["agenticAssistant"], "checkout", "-q", "-b", "feat/x")
+    assert "not main" in _joined(world.run(batch_stamp=b))
+
+
+def test_a_missing_batch_stamp_file_is_just_no_proof(world):
+    _no_per_head_stamps(world)
+    rep = world.run(batch_stamp=world.stamps.parent / "batch" / "absent.json")
+    assert not rep.ok
