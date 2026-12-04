@@ -16,6 +16,11 @@ copy) calls for the planter and the agent's ServiceNow operations:
   DELETE /api/now/table/<t>/<sys_id>     delete_SIR (204)
   POST   /oauth_token.do                 OAuth Authentication health + refresh
 
+Browser pages (mock_servicenow_ui.py, read-only, session cookie after a form login with the
+same user): /login.do, /incident_list.do (sysparm_query=active=true|false, sysparm_search),
+/incident.do?sys_id=, /nav_to.do?uri=, /logout.do. Work notes and comments are journalled, so
+the incident page shows every entry the way an instance's activity stream does.
+
 Shapes taken from the connector's own code and info.json output schemas:
   * every success body is {"result": <record or [records]>}; a create is 201,
     an update 200, a delete 204 with no body;
@@ -58,7 +63,10 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mock_servicenow_ui as UI  # noqa: E402  (next to this file, deployed with it)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_PATH = os.path.join(HERE, "mock_servicenow_incident.json")
@@ -82,6 +90,9 @@ class Store:
     def __init__(self, close_codes=DEFAULT_CLOSE_CODES, delete_tables=("sn_si_incident",),
                  persist: str | None = None):
         self.tables: dict[str, dict[str, dict]] = {}
+        # sys_id -> [{"field": "work_notes"|"comments", "value", "at"}]: journal fields keep every
+        # entry, like an instance's activity stream; the record itself holds the latest value.
+        self.journal: dict[str, list[dict]] = {}
         self.persist = persist
         self.close_codes = tuple(close_codes)
         self.delete_tables = set(delete_tables)
@@ -98,6 +109,7 @@ class Store:
         with open(self.persist) as f:
             data = json.load(f)
         self.tables = data.get("tables", {})
+        self.journal = data.get("journal", {})
         self._n = max(int(data.get("n", 0)), self._n)
 
     def _save(self) -> None:
@@ -106,8 +118,13 @@ class Store:
             return
         tmp = f"{self.persist}.tmp"
         with open(tmp, "w") as f:
-            json.dump({"n": self._n, "tables": self.tables}, f)
+            json.dump({"n": self._n, "tables": self.tables, "journal": self.journal}, f)
         os.replace(tmp, self.persist)
+
+    def _journal(self, sys_id: str, body: dict) -> None:
+        for field in ("work_notes", "comments"):
+            if body.get(field):
+                self.journal.setdefault(sys_id, []).append({"field": field, "value": str(body[field]), "at": _now()})
 
     # -- records ---------------------------------------------------------
     def create(self, table: str, body: dict) -> dict:
@@ -126,6 +143,7 @@ class Store:
                     continue
                 rec[k] = str(v) if isinstance(v, (int, float)) else v
             self.tables.setdefault(table, {})[sid] = rec
+            self._journal(sid, body)
             self._save()
             return rec
 
@@ -164,6 +182,7 @@ class Store:
             merged["sys_mod_count"] = str(int(rec.get("sys_mod_count") or 0) + 1)
             rec.clear()
             rec.update(merged)
+            self._journal(sys_id, body)
             self._save()
             return rec, None
 
@@ -230,8 +249,12 @@ def apply_encoded_query(rows: list[dict], q: str) -> list[dict]:
     return out
 
 
+UI_PATHS = ("/", "/login.do", "/logout.do", "/incident_list.do", "/incident.do", "/nav_to.do", "/navpage.do")
+
+
 def make_handler(store: Store, user: str, password: str):
     token = "mock-" + uuid.uuid4().hex
+    sessions: dict[str, str] = {}  # browser session cookie -> user name
 
     class H(BaseHTTPRequestHandler):
         server_version = "mock-servicenow"
@@ -290,8 +313,72 @@ def make_handler(store: Store, user: str, password: str):
             self.wfile.write(data)
             return False
 
+        # -- browser pages -----------------------------------------------
+        def _html(self, status: int, page: str, headers: dict | None = None):
+            data = page.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html;charset=UTF-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _redirect(self, where: str, headers: dict | None = None):
+            self.send_response(302)
+            self.send_header("Location", where)
+            self.send_header("Content-Length", "0")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+
+        def _session_user(self) -> str | None:
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == "JSESSIONID" and v in sessions:
+                    return sessions[v]
+            return None
+
+        def _ui_get(self, u) -> None:
+            q = {k: v[0] for k, v in parse_qs(u.query, keep_blank_values=True).items()}
+            if u.path in ("/nav_to.do", "/navpage.do"):  # instance deep links: nav_to.do?uri=incident.do?sys_id=...
+                uri = q.get("uri", "incident_list.do").lstrip("/")
+                return self._redirect("/" + (uri if uri.split("?")[0] in ("incident.do", "incident_list.do") else "incident_list.do"))
+            if u.path == "/logout.do":
+                for part in (self.headers.get("Cookie") or "").split(";"):
+                    sessions.pop(part.strip().partition("=")[2], None)
+                return self._redirect("/login.do", {"Set-Cookie": "JSESSIONID=; Path=/; Max-Age=0"})
+            if u.path == "/":
+                return self._redirect("/incident_list.do")
+            who = self._session_user()
+            if u.path == "/login.do":
+                return self._redirect("/incident_list.do") if who else self._html(200, UI.login_page(next_url=q.get("next", "")))
+            if not who:
+                return self._redirect("/login.do?next=" + quote(u.path + ("?" + u.query if u.query else ""), safe=""))
+            if u.path == "/incident.do":
+                page = UI.incident_form(store, who, q.get("sys_id", ""))
+                if page is None:
+                    return self._html(404, UI._shell(who, "all", "Record not found", "<div class='empty'>Record not found</div>"))
+                return self._html(200, page)
+            return self._html(200, UI.incident_list(store, who, q.get("sysparm_query", ""), q.get("sysparm_search", "")))
+
+        def _ui_login(self) -> None:
+            form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode(),
+                                                 keep_blank_values=True).items()}
+            nxt = form.get("next", "")
+            if form.get("user_name") != user or form.get("user_password") != password:
+                return self._html(200, UI.login_page("User name or password invalid", nxt))
+            sid = uuid.uuid4().hex
+            sessions[sid] = user
+            dest = nxt if nxt.startswith("/") and not nxt.startswith("//") and urlparse(nxt).path in UI_PATHS else "/incident_list.do"
+            self._redirect(dest, {"Set-Cookie": f"JSESSIONID={sid}; Path=/; HttpOnly; SameSite=Lax"})
+
         # -- verbs -------------------------------------------------------
         def do_GET(self):
+            u = urlparse(self.path)
+            if u.path in UI_PATHS:
+                return self._ui_get(u)
             if not self._gate():
                 return
             u, m = self._route()
@@ -309,6 +396,8 @@ def make_handler(store: Store, user: str, password: str):
 
         def do_POST(self):
             u = urlparse(self.path)
+            if u.path == "/login.do":
+                return self._ui_login()
             if u.path == "/oauth_token.do":
                 form = parse_qs((self.rfile.read(int(self.headers.get("Content-Length") or 0))).decode())
                 ok = (form.get("username", [""])[0] == user and form.get("password", [""])[0] == password) \

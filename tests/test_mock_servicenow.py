@@ -498,3 +498,70 @@ def test_the_for_lookup_ignores_the_box_env_loaded_in_this_process():
     path = P.env_file_for("other", runner=run, env={"FSR_BASE_URL": "https://box.example.com", "HOME": "/h"})
     assert path == "/envs/.env.other"
     assert "FSR_BASE_URL" not in seen and seen["HOME"] == "/h"
+
+
+# -- browser pages ---------------------------------------------------------
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):  # noqa: ANN002, ANN003
+        return None
+
+
+def _browser(base):
+    """An opener that keeps no cookies and follows no redirects: each call shows one response."""
+    return urllib.request.build_opener(_NoRedirect)
+
+
+def _open(opener, url, data=None, cookie=None):
+    req = urllib.request.Request(url, data=data)
+    if cookie:
+        req.add_header("Cookie", cookie)
+    try:
+        r = opener.open(req)
+    except urllib.error.HTTPError as e:
+        r = e
+    return r.status if hasattr(r, "status") else r.code, dict(r.headers), r.read().decode()
+
+
+def _login(base, user=USER, password=PASSWORD, nxt=""):
+    from urllib.parse import urlencode
+    body = urlencode({"user_name": user, "user_password": password, "next": nxt}).encode()
+    return _open(_browser(base), f"{base}/login.do", data=body)
+
+
+def test_ui_pages_need_a_login(snow):
+    b = snow.base_url
+    st, h, _ = _open(_browser(b), f"{b}/incident_list.do")
+    assert st == 302 and h["Location"].startswith("/login.do?next=")
+    st, _, page = _open(_browser(b), f"{b}/login.do")
+    assert st == 200 and "name='user_password'" in page
+
+
+def test_ui_wrong_password_stays_on_login(snow):
+    st, h, page = _login(snow.base_url, password="wrong")
+    assert st == 200 and "invalid" in page and "Set-Cookie" not in h
+
+
+def test_ui_login_list_and_form_show_the_incident_and_its_notes(snow):
+    store, b = snow.store, snow.base_url
+    rec = store.create("incident", {"short_description": "C2 beacon <script>", "work_notes": "isolated host"})
+    store.update("incident", rec["sys_id"], {"work_notes": "blocked 203.0.113.9"})
+    st, h, _ = _login(b, nxt=f"/incident.do?sys_id={rec['sys_id']}")
+    assert st == 302 and h["Location"] == f"/incident.do?sys_id={rec['sys_id']}"
+    cookie = h["Set-Cookie"].split(";")[0]
+    st, _, page = _open(_browser(b), f"{b}/incident_list.do", cookie=cookie)
+    assert st == 200 and rec["number"] in page and "C2 beacon &lt;script&gt;" in page and "<script>" not in page
+    st, _, page = _open(_browser(b), f"{b}{h['Location']}", cookie=cookie)
+    assert st == 200 and "isolated host" in page and "blocked 203.0.113.9" in page and "New" in page
+    st, h2, _ = _open(_browser(b), f"{b}/logout.do", cookie=cookie)
+    assert st == 302 and _open(_browser(b), f"{b}/incident_list.do", cookie=cookie)[0] == 302
+
+
+def test_ui_login_ignores_an_offsite_next(snow):
+    st, h, _ = _login(snow.base_url, nxt="//evil.example/x")
+    assert st == 302 and h["Location"] == "/incident_list.do"
+
+
+def test_ui_does_not_open_the_api_to_a_browser_session(snow):
+    st, h, _ = _login(snow.base_url)
+    cookie = h["Set-Cookie"].split(";")[0]
+    assert _open(_browser(snow.base_url), f"{snow.base_url}/api/now/table/incident", cookie=cookie)[0] == 401
