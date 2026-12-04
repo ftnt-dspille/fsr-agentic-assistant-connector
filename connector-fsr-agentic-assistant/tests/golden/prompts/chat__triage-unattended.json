@@ -21,6 +21,7 @@
     "edr_host",
     "emit_card",
     "faz_search",
+    "fgt_state",
     "find",
     "fmg_device",
     "get_op_schema",
