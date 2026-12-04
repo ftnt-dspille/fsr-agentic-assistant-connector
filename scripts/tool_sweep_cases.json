@@ -25,7 +25,7 @@
     "faz_get_alerts", "faz_raw_query", "faz_event_summary",
     
     "list_picklists", "picklist_for_field", "resolve_picklist_value",
-    "connector_health", "edr_host", "faz_search_by_serial", "faz_search_device_events", "faz_search_ip", "find_record_actions", "fmg_get_device_list", "fmg_get_device_status", "fmg_get_ha_status", "fmg_get_policy_package_status", "siem_search_host", "siem_search_ip", "siem_search_user"
+    "connector_health", "edr_host", "fgt_state", "faz_search_by_serial", "faz_search_device_events", "faz_search_ip", "find_record_actions", "fmg_get_device_list", "fmg_get_device_status", "fmg_get_ha_status", "fmg_get_policy_package_status", "siem_search_host", "siem_search_ip", "siem_search_user"
   ],
 
   "cases": [
