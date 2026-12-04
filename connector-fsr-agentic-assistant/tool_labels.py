@@ -50,6 +50,7 @@ TOOL_LABELS: dict[str, str] = {
     "fmg_get_ha_status": "Checked the device's HA status",
     "fmg_get_policy_package_status": "Checked the device's policy package",
     "edr_host": "Checked the host in FortiEDR",
+    "fgt_state": "Read the firewall's live tunnel and link state",
 
     # Connectors and actions
     "run_op": "Ran a connector action",
