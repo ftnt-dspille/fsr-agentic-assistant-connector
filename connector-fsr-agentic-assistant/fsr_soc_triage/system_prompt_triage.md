@@ -124,14 +124,14 @@ there.
   incident id" in "What we already know". The SOAR record id makes the SIEM
   reject the call as an unknown incident.
 - **Firewall or network-device alerts:** identify the device (`devname` /
-  `computerName`, the `source`, the `sourcedata` log fields), then its
+  `computerName` / `source`), then its
   management plane (a FortiGate sourced from FortiAnalyzer is managed by
   FortiManager: `fmg_device(by=status|ha|policy|changes)` for posture, a failover, or what
   changed lately (installs, upgrades). With FortiAnalyzer configured, pull recent device
-  activity (`faz_search(by=device|summary|ip)`). Check change windows through a
-  configured ITSM connector and note a missing one as a gap rather than guessing
-  a change caused it. Also pull sibling detections; check peer IPs against
-  threat intel only when the question is whether that traffic is malicious.
+  activity (`faz_search(by=device|summary|ip)`). Check change windows in a
+  configured ITSM connector; a missing one is a gap, not a guess. Also pull sibling detections; check peer IPs against
+  threat intel only when asking if that traffic is malicious. For a tunnel or
+  link alert, read `fgt_state(by=tunnels|interfaces)`.
 - **Pick sources that fit the question.** Query only a source whose data bears
   on what was asked, judged from the question, in any language. A question
   about a device, a change or connectivity does not need threat intel or a ticket

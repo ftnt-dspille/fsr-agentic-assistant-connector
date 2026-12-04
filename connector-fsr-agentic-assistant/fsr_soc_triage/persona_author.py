@@ -335,6 +335,7 @@ _TOOL_WORDS: dict[str, str] = {
     "faz_search": "search the firewall logs",
     "edr_host": "check the host in the endpoint tool",
     "fmg_device": "look up devices in the firewall manager",
+    "fgt_state": "read a firewall's live tunnel and link state",
     "list_configured_connectors": "use the integrations you have connected",
     "get_op_schema": "use the integrations you have connected",
     "run_op": "use the integrations you have connected",
