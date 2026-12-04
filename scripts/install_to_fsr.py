@@ -59,6 +59,28 @@ def _version() -> str:
     return json.loads((ROOT / NAME / "info.json").read_text())["version"]
 
 
+def drop_stale_installs(client, keep: str) -> list[str]:
+    """After the platform re-mints a $replace install (same version already there), the
+    old install stays beside the new one and both carry a default config, so every call
+    fails with INTEGRATION-13. Delete our connector's other installs, but only when the
+    kept one already carries a default config (the copies the platform made). Returns
+    the versions deleted."""
+    rows = client.get(f"/api/integration/connectors/?name={NAME}&format=json")
+    rows = rows.get("data") or [rows] if isinstance(rows, dict) else rows
+    kept = [r for r in rows if r.get("version") == keep]
+    if len(kept) != 1 or not any(c.get("default") for c in kept[0].get("configuration", [])):
+        print(f"   re-mint: {keep} has no default config yet; older installs left in place")
+        return []
+    dropped = []
+    for r in rows:
+        if r.get("name") == NAME and r.get("version") != keep:
+            client.delete(f"/api/integration/connectors/{r['id']}/?format=json")
+            dropped.append(r["version"])
+    if dropped:
+        print(f"   re-mint: removed the stale install(s) {', '.join(dropped)}; {keep} is the only one")
+    return dropped
+
+
 def _best_model(provider: str) -> str:
     """The best-evidenced model for `provider`, read from the catalog.
 
@@ -170,6 +192,7 @@ def main(argv=None) -> int:
         print(f"   installed: live version={live_ver} ({time.time() - _t:.0f}s)")
         if live_ver != version:
             print(f"   WARN: live version {live_ver} != built {version}")
+            drop_stale_installs(client, live_ver)
 
         if not args.no_publish:
             print("[2] republish to recycle integrations workers (clear ghost bytecode)")
