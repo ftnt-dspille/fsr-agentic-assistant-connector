@@ -952,6 +952,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     if a.out:
         Path(a.out).write_text(json.dumps(
             {"ok": rc == 0, "llm": a.llm, "model": a.model, "runs": a.runs,
+             # a run with a guard switched off is never a default run
+             "guards_off_env": os.environ.get("FSR_GUARDS_OFF", ""),
              "scenarios": results, "tools_exercised": sorted(tools)},
             indent=2, default=str))
         print(f"\nwrote {a.out}")

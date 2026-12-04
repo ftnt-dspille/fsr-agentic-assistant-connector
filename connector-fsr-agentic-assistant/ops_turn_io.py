@@ -78,7 +78,8 @@ def _event_to_wire(ev: Any) -> dict | None:
                       tools=list(ev.tools), intent=ev.intent or None,
                       system_chars=ev.system_chars, slices=list(ev.slices),
                       scope=getattr(ev, "scope", "") or None,
-                      language=getattr(ev, "language", "") or None)
+                      language=getattr(ev, "language", "") or None,
+                      guards_off=list(getattr(ev, "guards_off", None) or []))
     if isinstance(ev, TextEvent):
         return _frame(TextFrame, type="text", text=ev.text)
     if ToolStartEvent and isinstance(ev, ToolStartEvent):

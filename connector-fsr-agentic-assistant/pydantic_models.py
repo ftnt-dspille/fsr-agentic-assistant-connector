@@ -255,6 +255,8 @@ class TurnInputsFrame(_WireBase):
     slices: list[dict[str, Any]] = Field(default_factory=list)
     scope: Optional[str] = None
     language: Optional[str] = None
+    #: Guards the run switched off with FSR_GUARDS_OFF; empty on a default run.
+    guards_off: list[str] = Field(default_factory=list)
 
 
 class UnknownEvent(_WireBase):
