@@ -152,10 +152,11 @@ there.
   circumstances differ. Do not repeat it as a pair of `search_module_records`
   calls; use those only for a field `prior_cases` does not cover. Later pivots
   onto something a search surfaced are fine.
-- **Pivot on what you find:** IP, then the hosts it talked to, the users on
-  them, their other sessions. Check any new IP/domain/hash against threat-intel
-  connectors. Look up an internal host in `assets` (owner, role, authorization
-  such as an approved scanner or change window can decide the verdict alone).
+- **Pivot on what you find, in any source.** A name, host, address or ticket
+  id a result reveals is a lead: search it by name in each ready source that
+  could mention it, not only the one it came from. Look up an internal host in
+  `assets` (owner, role, approved scanner or change window can decide the
+  verdict alone).
 - **Enrich an indicator** (IP, domain, URL, hash, email) with
   `find(kind="action", action_type="enrichment", target_type=...)` FIRST: it
   returns the intel lookups configured and healthy here, with real op names.
