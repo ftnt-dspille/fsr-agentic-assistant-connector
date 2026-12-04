@@ -37,7 +37,17 @@ def test_the_event_becomes_a_turn_inputs_frame():
                  "intent": "triage", "system_chars": 900,
                  "slices": [{"name": "prompt", "chars": 800}],
                  # an unscoped turn: no declared scope or language
-                 "scope": None, "language": None}
+                 "scope": None, "language": None,
+                 # a default run: no guard switched off
+                 "guards_off": []}
+
+
+def test_the_frame_records_which_guards_the_run_switched_off():
+    ev = _ev()
+    if "guards_off" not in TurnInputsEvent.__dataclass_fields__:
+        pytest.skip("framework older than the guards_off record")
+    ev.guards_off = ["tools.verdict_first"]
+    assert _event_to_wire(ev)["guards_off"] == ["tools.verdict_first"]
 
 
 def test_the_frame_carries_the_declared_scope_and_language():
