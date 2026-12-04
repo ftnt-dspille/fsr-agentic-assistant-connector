@@ -2,11 +2,14 @@
 
 ## 0.6.38
 
-- Version-only bump: the code merged since 0.6.37 is unchanged, so a box that already has 0.6.37 can take it.
+- Version-only bump over 0.6.37, so a box that already has 0.6.37 takes the current main.
 
-## 0.6.37
+## 0.6.37 (2026-12-04)
 
-- Version-only bump: the code merged since 0.6.36 is unchanged, so a box that already has 0.6.36 can take it.
+- Pinned fsr-playbooks 0.14.1 (ingest wizard: optional enrichment-before-create pass and the Enrich Return step reading `enriched_records` with default() truthiness; connector linter INFO012/INFO013 and the unknown-key guard).
+- `fgt_state` ships: tool label, triage prompt line and persona wiring for the FortiGate state read (box-only, like the other live-REST hunt tools).
+- Triage prompt: pivot every entity a result names in each ready source by name, not only the one the result came from.
+- The `turn_inputs` frame carries `guards_off`, so a stored turn shows which guards the run switched off.
 
 ## 0.6.36
 
