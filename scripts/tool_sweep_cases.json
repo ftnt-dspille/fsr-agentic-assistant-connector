@@ -393,6 +393,12 @@
       "expect": {"ok": false, "code": "no_live_fsr", "partial": true}
     },
     {
+      "name": "fgt_state: no FortiGate configured answers the partial shape (W4)",
+      "tool": "fgt_state",
+      "args": {"by": "tunnels"},
+      "expect": {"ok": false, "code": "connector_not_configured", "partial": true}
+    },
+    {
       "name": "find_containment_actions: no FSR configured answers the partial shape (W4)",
       "tool": "find_containment_actions",
       "args": {"target_type": "ip"},

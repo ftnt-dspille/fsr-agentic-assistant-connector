@@ -22,6 +22,7 @@
     "faz_search",
     "fmg_device",
     "edr_host",
+    "fgt_state",
     "create_record",
     "update_record",
     "resume_playbook",

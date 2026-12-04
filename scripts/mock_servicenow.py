@@ -63,7 +63,13 @@ from urllib.parse import parse_qs, unquote, urlparse
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_PATH = os.path.join(HERE, "mock_servicenow_incident.json")
 CLOSED_STATES = ("6", "7")
-DEFAULT_CLOSE_CODES = ("Resolved by caller", "Solved (Permanently)", "Solved (Work Around)")
+# Older releases' codes, then the ones current releases (Washington and later) use.
+DEFAULT_CLOSE_CODES = ("Resolved by caller", "Solved (Permanently)", "Solved (Work Around)",
+                       "Solution provided", "Workaround provided", "Duplicate", "Known error",
+                       "No resolution provided", "Resolved by change", "Resolved by problem",
+                       "Resolved by request", "User error")
+# sys_user rows a caller lookup (search_record on sys_user by user_name) must find.
+DEFAULT_USERS = ("fortisoc.api",)
 
 
 def _now() -> str:
@@ -122,6 +128,18 @@ class Store:
             self.tables.setdefault(table, {})[sid] = rec
             self._save()
             return rec
+
+    def ensure_users(self, names) -> None:
+        """Seed a sys_user row for each user_name not already there."""
+        have = {r.get("user_name") for r in self.tables.get("sys_user", {}).values()}
+        for name in names:
+            if name and name not in have:
+                with self.lock:
+                    sid = uuid.uuid4().hex
+                    self.tables.setdefault("sys_user", {})[sid] = {
+                        "sys_id": sid, "user_name": name, "name": name, "active": "true",
+                        "sys_created_on": _now(), "sys_class_name": "sys_user"}
+                    self._save()
 
     def update(self, table: str, sys_id: str, body: dict):
         """(record, None) or (None, (status, message, detail))."""
@@ -367,12 +385,15 @@ def main(argv=None) -> int:
                     help="tables the user may DELETE from, comma separated (default: the security incident table only)")
     ap.add_argument("--persist", default=None,
                     help="a JSON file the store is loaded from and saved to on every write, so a restart keeps its tickets")
+    ap.add_argument("--users", default=",".join(DEFAULT_USERS),
+                    help="sys_user user_names to seed, comma separated (callers a playbook looks up)")
     a = ap.parse_args(argv)
     if not a.password:
         raise SystemExit("--password (or MOCK_SNOW_PASSWORD) is required")
     store = Store(close_codes=a.close_codes.split("|"),
                   delete_tables=[t for t in a.delete_tables.split(",") if t],
                   persist=a.persist)
+    store.ensure_users(a.users.split(","))
     srv = make_server(a.host, a.port, user=a.user, password=a.password, store=store,
                       tls=(a.cert, a.key) if a.tls else None)
     print(f"mock servicenow on {'https' if a.tls else 'http'}://{a.host}:{srv.server_address[1]}", flush=True)

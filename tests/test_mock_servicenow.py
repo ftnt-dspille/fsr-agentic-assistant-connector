@@ -96,6 +96,20 @@ def test_close_needs_a_resolution_code_and_notes(snow):
     assert st == 200 and body["result"]["active"] == "false" and body["result"]["state"] == "7"
 
 
+def test_current_release_close_code_is_accepted(snow):
+    rec = snow.store.create("incident", {"short_description": "c"})
+    st, body = _http(snow.base_url, "PUT", f"/api/now/table/incident/{rec['sys_id']}",
+                     {"state": "7", "close_code": "Solution provided", "close_notes": "n"})
+    assert st == 200 and body["result"]["state"] == "7"
+
+
+def test_seeded_caller_is_found_by_user_name(snow):
+    snow.store.ensure_users(["caller.one"])
+    snow.store.ensure_users(["caller.one"])                     # idempotent
+    st, body = _http(snow.base_url, "GET", "/api/now/table/sys_user?user_name=caller.one")
+    assert st == 200 and len(body["result"]) == 1 and len(body["result"][0]["sys_id"]) == 32
+
+
 def test_delete_follows_the_integration_role(snow):
     inc = snow.store.create("incident", {"short_description": "i"})
     sir = snow.store.create("sn_si_incident", {"short_description": "s"})
