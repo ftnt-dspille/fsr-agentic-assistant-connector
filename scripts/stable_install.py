@@ -21,7 +21,7 @@ Installs EXACTLY the repo's info.json versions. The importer's auto-bump is off 
 re-versions a box that already has the version on every run). Per artifact (connector,
 each widget): a version not on the box is installed; the same version at the same head
 as the install record is skipped (or resumed, when the record is "pending": see below); the same version at a different head is REFUSED with a
-"bump the version (BUMP=patch), promote, retry" message; a newer version on the box is
+"make batch-ship bumps it" message; a newer version on the box is
 refused. The record (dist/stable/installed-<box>.json) holds per-artifact version + head.
 
 Crash safety: the record is written with status "pending" BEFORE the import and finalized
@@ -315,8 +315,10 @@ def conflict_text(conflicts: list[dict], box: str = "<alias>", record: "Path | N
     if record is not None and not record.is_file():
         lines.append(f"  (no install record at {record}: a same-version artifact is only recognised as already "
                      f"installed by the record of the run that installed it)")
-    lines.append(f"One command bumps every one of them in its repo, promotes the bumps, and continues: "
-                 f"make stable BOX={box} BUMP=patch")
+    lines.append("One command bumps every one of them on integration, proves and promotes the bumps: "
+                 "make batch-ship BOX=<experimental alias> (its auto-bump step patch-bumps each package whose content "
+                 "changed under its version; FORCE_BUMP=<conn,agenticAssistant,agenticAssistantMonitor> names one no "
+                 f"record explains), then make stable BOX={box} again")
     return "\n".join(lines)
 
 

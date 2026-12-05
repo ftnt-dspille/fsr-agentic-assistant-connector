@@ -57,7 +57,7 @@ def test_same_version_different_content_is_refused_with_the_bump_message():
     client = FakeClient(conns=["0.6.18"], widgets=["1.4.4"])
     with pytest.raises(SystemExit) as e:
         si.plan_install(client, record(widget_key="changed"), CONTENT, EXPECT)
-    assert "BUMP=patch" in str(e.value) and "agenticAssistant 1.4.4" in str(e.value)
+    assert "make batch-ship BOX=" in str(e.value) and "agenticAssistant 1.4.4" in str(e.value)
 
 
 def test_a_package_change_to_the_bundled_framework_refuses_the_connector():
@@ -65,7 +65,7 @@ def test_a_package_change_to_the_bundled_framework_refuses_the_connector():
     changed = dict(CONTENT, **{CONN: "treeC+fw0.12.1.post1.dev1+gdeadbee"})
     with pytest.raises(SystemExit) as e:
         si.plan_install(client, record(), changed, EXPECT)
-    assert CONN in str(e.value) and "BUMP=patch" in str(e.value)
+    assert CONN in str(e.value) and "make batch-ship BOX=" in str(e.value)
 
 
 def test_same_version_with_no_record_is_refused():
@@ -189,7 +189,8 @@ def test_the_refusal_names_all_of_them_and_the_one_command(monkeypatch):
     msg = str(e.value)
     for name in (CONN, "agenticAssistant 1.4.4", "agenticAssistantMonitor 1.1.5"):
         assert name in msg
-    assert msg.count("make stable BOX=81 BUMP=patch") == 1
+    assert msg.count("make batch-ship BOX=<experimental alias>") == 1 and "BUMP=patch" not in msg
+    assert msg.count("then make stable BOX=81 again") == 1
 
 
 def test_conflict_text_for_a_newer_version_is_listed_too():
