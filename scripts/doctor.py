@@ -530,10 +530,54 @@ def check_box(env: dict, use_ssh: bool, ssh_host: str,
                          f"contract {h.get('contract_version')}"))
 
     out.append(_widget_on_box(c))
+    out.append(_scheduled_runners(c))
     out.extend(_integrations(c))
     if required_for:
         out.append(_required_set(c, required_for))
     return out
+
+
+RUNNER_PREFIXES = ("agent-hunt:", "agent-sched:")
+
+
+def _missing_runners(rows: list[dict], exists) -> list[str]:
+    """Names of scheduler rows (hunts and scheduled agent tasks) whose runner playbook is gone.
+    `exists(iri)` says whether the playbook is still on the box. A row with no runner iri is skipped."""
+    gone = []
+    for r in rows:
+        name = str(r.get("name") or "")
+        if not name.startswith(RUNNER_PREFIXES):
+            continue
+        iri = (r.get("kwargs") or {}).get("wf_iri")
+        if iri and not exists(iri):
+            gone.append(name)
+    return gone
+
+
+def _scheduled_runners(c) -> Check:
+    """A scheduled hunt or agent task fires a generated runner playbook. An install that replaces the
+    connector can leave the scheduler row pointing at a runner that no longer exists, and the schedule
+    then fires into nothing, quietly. Live: an unattended hunt runner was found missing after a stable install."""
+    try:
+        resp = c.get("/api/wf/api/scheduled/", params={"format": "json", "offset": 0, "limit": 2147483647})
+        rows = (resp or {}).get("hydra:member") or (resp or {}).get("results") or []
+
+        def exists(iri: str) -> bool:
+            try:
+                c.get(iri if iri.startswith("/") else "/" + iri)
+                return True
+            except Exception as e:  # noqa: BLE001
+                if "404" in str(e) or "not found" in str(e).lower():
+                    return False
+                raise
+        gone = _missing_runners(rows, exists)
+    except Exception as e:  # noqa: BLE001 - not knowing is not a pass
+        return Check("box", "scheduled runners", "SKIP", f"{type(e).__name__}: {str(e)[:80]}")
+    if gone:
+        return Check("box", "scheduled runners", "FAIL",
+                     f"{len(gone)} schedule(s) point at a runner playbook that is gone: {gone[:5]}",
+                     "save the hunt or scheduled task again (it re-pushes the runner)")
+    return Check("box", "scheduled runners", "PASS", "every hunt and scheduled-task runner playbook exists")
 
 
 def _required_set(c, alias: str) -> Check:
@@ -553,7 +597,9 @@ def _required_set(c, alias: str) -> Check:
                  "; ".join(f"{g['key']}: {g['state'].lower()}" for g in gaps)[:200], fix)
 
 
-_BUNDLED_FW = re.compile(r"^(?P<pin>\d+\.\d+\.\d+)\.post1\.dev\d+\+g(?P<sha>[0-9a-f]{7,40})$")
+# <base>.post1.devN+g<sha> (main past a tag) or a bare <base> (main exactly ON the release tag v<base>: hatch-vcs
+# stamps no +g<sha>, and the stable build says so in build_framework_wheel).
+_BUNDLED_FW = re.compile(r"^(?P<pin>\d+\.\d+\.\d+)(?:\.post1\.dev\d+\+g(?P<sha>[0-9a-f]{7,40}))?$")
 
 
 def _vt(v: str) -> tuple[int, ...]:
@@ -581,14 +627,15 @@ def _bundled_framework(fw: str, pin: str, repo: Path) -> "str | None":
     m = _BUNDLED_FW.match(fw)
     if not m or _vt(m.group("pin")) < _vt(pin):
         return None
-    sha = m.group("sha")
+    # A bare version is a wheel built exactly on the release tag: the commit is what v<version> points at.
+    sha = m.group("sha") or f"v{m.group('pin')}"
     full = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"{sha}^{{commit}}"],
                           capture_output=True, text=True).stdout.strip()
     if not full:
         return None
     on_main = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", full,
                               _framework_main_ref(repo)], capture_output=True).returncode == 0
-    return sha if on_main and _commit_contains(repo, f"v{pin}", full) else None
+    return full[:9] if on_main and _commit_contains(repo, f"v{pin}", full) else None
 
 
 def _framework_on_box(fw: str, pin: str, origin: str, patched: "str | None",
