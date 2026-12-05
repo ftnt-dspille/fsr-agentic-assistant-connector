@@ -107,7 +107,7 @@ export BOX_ENV BOX_SSH BOX_SSH_BIN
 export PATH := $(BOX_SSH_BIN):$(PATH)
 unexport ENV FSR_ENV SSH_HOST
 endif
-BOX_TARGETS := deploy release-ship ship-install verify dev-push ship-dev ship-dev-status ship-dev-restore live quick-live live-rows live-writes live-integration live-autonomy live-holds p3-proof ship-accept warmup health ssh workers logs bridge-check mcp-bridge-check configure eval-selfcheck eval-s1 eval-effect session-export plant release-scores box-prep
+BOX_TARGETS := deploy release-ship ship-install verify dev-push ship-dev ship-dev-status ship-dev-restore live quick-live live-rows live-writes live-integration live-autonomy live-holds p3-proof ship-accept warmup health ssh workers logs bridge-check mcp-bridge-check configure eval-selfcheck eval-s1 eval-effect session-export daily-counts plant release-scores box-prep
 BUMP        ?= patch
 BOX_INTEG   := /opt/cyops-integrations/integrations
 BOX_PY      := /opt/cyops/configs/integrations/packages/integrations_env/bin/python
@@ -117,7 +117,7 @@ define with_env
 set -a; . "$(BOX_ENV)"; set +a; PATH="$(VENV)/bin:$$PATH"
 endef
 
-.PHONY: box-prep check integrate dev-ship batch-ship ship-install framework-path session-export session-import session-summary setup live live-autonomy live-holds known-answer quality-gate dev-push quick-live doctor test mutants hooks ship-dev ship-dev-status ship-dev-restore regrade help deploy release-ship build verify warmup health ssh workers logs bridge-check matrix bump-framework local-turn live-utterances preflight t1-scenarios tool-sweep conv conv-suite models live-integration p3-proof ship-accept live-rows live-writes eval-s1 eval-effect configure eval-ab plant release-scores provision
+.PHONY: box-prep check integrate dev-ship batch-ship ship-install framework-path session-export daily-counts session-import session-summary setup live live-autonomy live-holds known-answer quality-gate dev-push quick-live doctor test mutants hooks ship-dev ship-dev-status ship-dev-restore regrade help deploy release-ship build verify warmup health ssh workers logs bridge-check matrix bump-framework local-turn live-utterances preflight t1-scenarios tool-sweep conv conv-suite models live-integration p3-proof ship-accept live-rows live-writes eval-s1 eval-effect configure eval-ab plant release-scores provision
 
 # --- The three commands live in the root repo (scripts/check.sh, integrate.sh, dev_ship.sh, batch_ship.sh);
 # these forward there. The old connector install is `make ship-install` (the release path, user-run).
@@ -381,6 +381,9 @@ session-import: ## Import sessions from a connector sessions db FILE into the lo
 	@test -n "$(RESOLVED_BOX)" || { echo "session-import: pass BOX=<alias>"; exit 2; }
 	@FSRPB_DEV=1 $(PY) scripts/session_store.py import --db "$(DB)" --box "$(RESOLVED_BOX)"
 
+daily-counts: ## Per-day unattended counts (triaged, handled, escalated, errors) for BOX=<alias> from stored data; DAYS=7 SINCE=<ISO date> JSON=1 (read-only)
+	@FSRPB_DEV=1 $(PY) scripts/daily_counts.py --env "$(BOX_ENV)" $(if $(DAYS),--days $(DAYS),) $(if $(SINCE),--since $(SINCE),) $(if $(JSON),--json,)
+
 session-summary: ## Sessions per box per day, synthetic vs real, from the local store (BOX=<alias> DAYS=30)
 	@FSRPB_DEV=1 $(PY) scripts/session_store.py summary $(if $(RESOLVED_BOX),--box $(RESOLVED_BOX),) $(if $(DAYS),--days $(DAYS),)
 
@@ -449,6 +452,7 @@ BOX_NEED := env,ssh
 # doctor reports a box with no ssh profile instead of refusing it.
 doctor: BOX_NEED := env,ssh?
 session-export: BOX_NEED := env
+daily-counts: BOX_NEED := env
 box-prep: BOX_NEED := env
 box-guard:
 	@BOX='$(or $(RESOLVED_BOX),$(BOX))' ENV='$(ENV)' FSR_ENV='$(FSR_ENV)' SSH_HOST='$(SSH_HOST)' bash "$(REPO)/scripts/box.sh" --need '$(BOX_NEED)'
