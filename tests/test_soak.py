@@ -140,3 +140,67 @@ def test_trimmed_scenario_plants_one_record():
     assert S.trimmed(sc, "b")["items"] == [{"label": "b"}]
     with pytest.raises(KeyError):
         S.trimmed(sc, "zz")
+
+
+class _Alerts:
+    """A stand-in client whose alert query returns fixed rows."""
+    def __init__(self, rows):
+        self.rows = rows
+
+    def post(self, path, body):
+        return {"hydra:member": self.rows}
+
+
+def test_alert_match_is_the_whole_token_not_a_substring():
+    rows = [{"name": "CVE-2026-1: OpenAlgo 1.0.0.29 before 2.0", "description": ""},
+            {"name": "1533489 - ubuntu", "description": "dest 8.8.8.8, 1.0.0.2, 9.9.9.9"}]
+    got = S.find_alerts(_Alerts(rows), "1.0.0.2")
+    assert [a["name"] for a in got] == ["1533489 - ubuntu"]
+
+
+def _siem(**kw):
+    return {"id": "a", "source": "siem", "status": "planted", "planted_at": 1000.0, "token": "NDL-1",
+            "scenario": "siem_incident_needle", "label": "needle", **kw}
+
+
+def test_siem_plants_are_raised_to_high_once_readable(tmp_path):
+    ev = _siem()
+    state = {"events": [ev]}
+    seen = []
+    assert S.settle(state, tmp_path / "s.json", 1000 + 10, lambda e: seen.append(e) or True)["raised"] == 0   # too fresh
+    ready = iter([False, True])
+    r1 = S.settle(state, tmp_path / "s.json", 1000 + 60, lambda e: next(ready))
+    assert (r1["waiting"], r1["raised"]) == (1, 0) and not ev.get("severity_set")
+    r2 = S.settle(state, tmp_path / "s.json", 1000 + 120, lambda e: next(ready))
+    assert r2["raised"] == 1 and ev["severity_set"] == S.SIEM_SEVERITY == "HIGH"
+    assert S.settle(state, tmp_path / "s.json", 1000 + 180, lambda e: pytest.fail("raised twice"))["raised"] == 0
+
+
+def test_settle_skips_other_sources_and_gives_up_late():
+    evs = [{**_siem(), "source": "edr"}, _siem(planted_at=1000.0 - S.SETTLE_GIVE_UP_S - 1)]
+    assert S.settle_due(evs, 1000.0 + 100) == []
+
+
+def test_raise_siem_severity_sets_each_found_incident_high():
+    calls = []
+
+    class Res:
+        ok = True
+
+    class C:
+        class connectors:
+            @staticmethod
+            def execute(conn, op, config=None, params=None):
+                calls.append((op, params))
+                return Res()
+
+    import planter_sources as PS
+    orig = PS.find
+    PS.find = lambda c, sc, ent: ["77"] if ent["token"] == "NDL-1" else []
+    try:
+        sc = {"name": "n", "connector": "fortinet-fortisiemv2", "items": [{"label": "needle", "host": "h"}]}
+        assert S.raise_siem_severity(_siem(), load_scenario=lambda n: sc, client=C, config="cfg")
+        assert calls == [("update_incident_severity", {"incident_id": "77", "severity": "HIGH"})]
+        assert not S.raise_siem_severity(_siem(token="NDL-2"), load_scenario=lambda n: sc, client=C, config="cfg")
+    finally:
+        PS.find = orig

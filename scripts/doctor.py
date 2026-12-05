@@ -596,6 +596,7 @@ def check_box(env: dict, use_ssh: bool, ssh_host: str,
 
     out.extend(_widget_on_box(c))
     out.append(_scheduled_runners(c))
+    out.append(_ingestion_schedules(c))
     out.extend(_integrations(c))
     if required_for:
         out.append(_required_set(c, required_for))
@@ -643,6 +644,58 @@ def _scheduled_runners(c) -> Check:
                      f"{len(gone)} schedule(s) point at a runner playbook that is gone: {gone[:5]}",
                      "save the hunt or scheduled task again (it re-pushes the runner)")
     return Check("box", "scheduled runners", "PASS", "every hunt and scheduled-task runner playbook exists")
+
+
+INGEST_NAME_WORDS = ("ingest", "fortiedr", "fortisiem", "servicenow")
+
+
+def _wf_iri(row: dict) -> str:
+    """The playbook iri a schedule fires, with a doubled prefix (a stock row
+    carries '/api/3/workflows//api/3/workflows/<uuid>') cut to the real one."""
+    iri = str((row.get("kwargs") or {}).get("wf_iri") or "")
+    return "/api/3/workflows/" + iri.rsplit("/", 1)[-1] if iri else ""
+
+
+def _dead_ingestion(rows: list[dict], state) -> list[str]:
+    """Enabled ingestion schedules whose playbook is inactive or missing, as
+    'name (inactive|missing)'. `state(iri)` is 'active', 'inactive' or 'missing'.
+    Such a schedule looks alive and creates nothing: a FortiEDR schedule fired
+    an inactive sample playbook for weeks and no alert came of it."""
+    dead = []
+    for r in rows:
+        name = str(r.get("name") or "")
+        if not r.get("enabled") or not any(w in name.lower() for w in INGEST_NAME_WORDS):
+            continue
+        if name.startswith(RUNNER_PREFIXES):
+            continue                      # hunts are covered by the runner check
+        iri = _wf_iri(r)
+        got = state(iri) if iri else "missing"
+        if got != "active":
+            dead.append(f"{name} ({got})")
+    return dead
+
+
+def _ingestion_schedules(c) -> Check:
+    try:
+        resp = c.get("/api/wf/api/scheduled/", params={"format": "json", "offset": 0, "limit": 2147483647})
+        rows = (resp or {}).get("hydra:member") or (resp or {}).get("results") or []
+
+        def state(iri: str) -> str:
+            try:
+                w = c.get(iri)
+            except Exception as e:  # noqa: BLE001
+                if "404" in str(e) or "not found" in str(e).lower():
+                    return "missing"
+                raise
+            return "active" if (w or {}).get("isActive") else "inactive"
+        dead = _dead_ingestion(rows, state)
+    except Exception as e:  # noqa: BLE001 - not knowing is not a pass
+        return Check("box", "ingestion schedules", "SKIP", f"{type(e).__name__}: {str(e)[:80]}")
+    if dead:
+        return Check("box", "ingestion schedules", "FAIL",
+                     f"{len(dead)} enabled ingestion schedule(s) fire a playbook that is inactive or missing: {dead[:5]}",
+                     "activate the playbook or point the schedule at a working one")
+    return Check("box", "ingestion schedules", "PASS", "every enabled ingestion schedule fires an active playbook")
 
 
 def _required_set(c, alias: str) -> Check:
