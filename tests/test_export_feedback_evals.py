@@ -305,6 +305,15 @@ class TestBoxAndPromote:
         assert why == "" and row["meta"]["rating"] == "wrong"
         assert "scanner" in " ".join(row["spec"]["why"])
 
+    def test_from_box_refuses_a_truncated_list(self):
+        class Client:
+            def execute(self, op, params=None):
+                assert params.get("rated") is True      # asks for rated cases only
+                return SimpleNamespace(ok=True, error=None, data={"rows": [], "total": 13})
+
+        with pytest.raises(SystemExit, match="0 of 13"):
+            X.decisions_from_box("92", 24, client=Client())
+
     def test_promote_copies_validated_rows_and_refuses_to_overwrite(self, store, tmp_path):
         seed(store, KEY_A)
         summary, out = run_export(store, tmp_path)

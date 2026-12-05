@@ -728,3 +728,77 @@ def test_a_hunt_case_can_be_rated_right_or_wrong(store, soar):
     fb = rate(iri("hunt-open"), "right")
     assert fb["ok"] and fb["feedback"]["mine"] == "right"
     assert cases()["rows"][0]["feedback"]["right"] == 1
+
+
+# ---- S3: drift alert -------------------------------------------------------
+
+D = ops_monitor.rule_drift
+
+
+def _w(right, wrong, acted=0, reopened=0):
+    return {"right": right, "wrong": wrong, "acted": acted, "reopened": reopened}
+
+
+def test_drift_agreement_boundary_is_inclusive():
+    assert D(_w(8, 2), _w(18, 2))["alert"] is True    # 80% vs 90%: exactly 10 points
+    assert D(_w(9, 1), _w(10, 0))["alert"] is True    # 90% vs 100%: exactly 10 points
+    assert D(_w(17, 3), _w(18, 2))["alert"] is False  # 85% vs 90%
+    assert D(_w(19, 2), _w(10, 0))["alert"] is False  # 90.5% vs 100%: 9.5 points
+    assert D(_w(5, 0), _w(18, 2))["alert"] is False   # up, not down
+
+
+def test_drift_is_quiet_when_a_window_is_too_thin():
+    assert D(_w(0, 4), _w(10, 0))["alert"] is False   # 4 recent ratings
+    assert D(_w(0, 5), _w(9, 0))["alert"] is False    # 9 baseline ratings
+    assert D(_w(0, 5), _w(10, 0))["alert"] is True    # enough on both sides
+
+
+def test_drift_is_quiet_when_nothing_moved():
+    out = D(_w(18, 2, 10, 0), _w(18, 2, 10, 0))
+    assert out["alert"] is False and out["reasons"] == []
+
+
+def test_drift_reopen_rate_needs_a_rise_and_to_pass_the_limit():
+    assert D(_w(0, 0, 10, 1), _w(0, 0, 10, 0))["alert"] is True    # 10% vs 0%
+    assert D(_w(0, 0, 20, 1), _w(0, 0, 10, 0))["alert"] is False   # 5%: not past 5
+    assert D(_w(0, 0, 10, 1), _w(0, 0, 10, 1))["alert"] is False   # no rise
+    assert D(_w(0, 0, 2, 2), _w(0, 0, 10, 0))["alert"] is False    # under min acted
+    assert "reopened" in D(_w(0, 0, 4, 2), _w(0, 0, 0, 0))["reasons"][0]
+
+
+def _rate_in_window(store, key, rating, hours_ago, rule="block-external-ip"):
+    sid = seed(store, key, age_h=hours_ago + 0.1)
+    shadow_card(store, sid, "c-" + key, rule, None)
+    store.set_decision_feedback(iri(key), "alice", sid, rating, None, rule)
+    with sqlite3.connect(store.db_path) as c:
+        c.execute("UPDATE decision_feedback SET updated_at=? WHERE record_iri=?",
+                  (time.time() - hours_ago * HOUR, iri(key)))
+
+
+def test_drift_view_fires_on_a_seeded_change_and_stays_quiet_without_one(store, soar):
+    # Baseline (2 to 6 days back): 10 ratings, 9 right.
+    for i in range(10):
+        _rate_in_window(store, f"base{i}", "wrong" if i == 0 else "right", 48 + i)
+    # Recent day, same behaviour: 5 ratings, 5 right -> quiet.
+    for i in range(5):
+        _rate_in_window(store, f"rec{i}", "right", 1 + i)
+    quiet = ops_monitor.monitor_cases({}, {"view": "drift"})
+    assert quiet["alert"] is False
+    assert quiet["rules"][0]["recent"]["right"] == 5
+    assert quiet["rules"][0]["baseline"] == {"right": 9, "wrong": 1, "acted": 0, "reopened": 0}
+    # Seeded change: the recent window turns bad.
+    for i in range(5):
+        store.set_decision_feedback(iri(f"rec{i}"), "alice", f"auto:alerts:rec{i}",
+                                    "wrong" if i < 3 else "right", None, "block-external-ip")
+    fired = ops_monitor.monitor_cases({}, {"view": "drift"})
+    assert fired["alert"] is True
+    rule = fired["rules"][0]
+    assert rule["rule_id"] == "block-external-ip" and rule["alert"] is True
+    assert "agreement fell to 40% from 90%" in rule["reasons"][0]
+
+
+def test_list_rated_filter_applies_before_the_limit(world):
+    rate(iri("a-handled"), "wrong", "alice")      # older than most rows
+    out = cases(rated=True, limit=1, hours=100)
+    assert out["total"] == 1 and out["rows"][0]["record_iri"] == iri("a-handled")
+    assert cases(limit=1, hours=100)["total"] > 1  # unfiltered has more

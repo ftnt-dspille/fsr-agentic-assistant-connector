@@ -364,9 +364,18 @@ def decisions_from_box(alias: str, hours: float, *, client: Any = None) -> list[
                 f"python scripts/export_feedback_evals.py --from-box {alias}") from e
     res = client.execute("monitor_cases", {"view": "list", "bucket": "all",
                                            "hours": hours, "limit": 200,
-                                           "check_reopened": False})
+                                           "check_reopened": False, "rated": True})
     if res.ok is False or not isinstance(res.data, dict):
         raise SystemExit(f"monitor_cases failed: {res.error}")
+    # The list is capped at 200 rows. Exporting a truncated list would silently
+    # drop rated cases, so refuse and say so (a connector that predates `rated`
+    # returns every case, rated or not, and trips this too).
+    got, total = len(res.data.get("rows") or []), int(res.data.get("total") or 0)
+    if total > got:
+        raise SystemExit(
+            f"monitor_cases returned {got} of {total} cases, so some rated cases "
+            f"would be missed. Narrow --hours, or update the connector so the "
+            f"`rated` filter applies before the row cap.")
     out = []
     for row in res.data.get("rows") or []:
         fb = row.get("feedback") or {}

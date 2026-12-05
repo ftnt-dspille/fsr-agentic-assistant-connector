@@ -1756,7 +1756,7 @@ class PlaybookHealthResponse(BaseModel):
 # ── Monitor revamp (V2 M1-M5) ─────────────────────────────────────────
 class MonitorCasesParams(BaseModel):
     """Input shape for monitor_cases. `view` picks list (default), kpis, policy,
-    tuning or would_help. `bucket` (list only): all, handled, needs_you or reopened."""
+    tuning, would_help or drift. `bucket` (list only): all, handled, needs_you or reopened."""
     model_config = _ALLOW_PARAMS
 
     view: Optional[str] = Field(default="list")
@@ -1766,6 +1766,10 @@ class MonitorCasesParams(BaseModel):
     limit: Optional[int] = Field(default=50)
     # False skips the live read that spots a closed record that is open again.
     check_reopened: Optional[bool] = Field(default=True)
+    # list only: keep only cases an analyst rated, before the limit applies.
+    rated: Optional[bool] = Field(default=False)
+    # drift only: the window before `hours` that the recent window is compared to.
+    baseline_hours: Optional[float] = None
     # Whose feedback shows as "mine"; the verified caller wins when present.
     actor: Optional[Any] = None
 
