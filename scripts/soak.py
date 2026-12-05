@@ -45,6 +45,13 @@ SHARES = {"siem": 0.45, "edr": 0.12, "snow": 0.43}
 NOISE_SHARE = 0.35
 MAX_ATTEMPTS = 3
 MAX_PER_TICK = 6
+# Auto-triage takes only High and Critical alerts, and a planted SIEM incident
+# is raised by a rule that files it Medium. So each planted SIEM incident is
+# raised to this severity once it is readable (see `settle`): the soak then
+# exercises auto-triage on its own plants without lowering the box's threshold.
+SIEM_SEVERITY = "HIGH"
+SETTLE_AFTER_S = 45
+SETTLE_GIVE_UP_S = 3 * 3600
 SNOW_SCENARIOS = ("snow_exfil_ubuntu", "snow_phish_credharvest", "snow_malware_trojan",
                   "snow_ransomware_precursor", "snow_lateral_movement", "snow_bruteforce_spray",
                   "snow_insider_data_access", "snow_powershell_exec")
@@ -201,6 +208,55 @@ def tick(state: dict, path: str | Path, now: float, plant: Callable[[dict], Any]
     return out
 
 
+def settle_due(events: list[dict], now: float) -> list[dict]:
+    """Planted SIEM events whose incident has not yet been raised to
+    SIEM_SEVERITY: planted at least SETTLE_AFTER_S ago (correlation takes a
+    moment), not older than SETTLE_GIVE_UP_S."""
+    return [e for e in events if e["source"] == "siem" and e["status"] == "planted"
+            and not e.get("severity_set") and e.get("planted_at")
+            and SETTLE_AFTER_S <= now - e["planted_at"] <= SETTLE_GIVE_UP_S]
+
+
+def settle(state: dict, path: str | Path, now: float, raise_severity: Callable[[dict], bool]) -> dict:
+    """Raise each readable planted SIEM incident to SIEM_SEVERITY. `raise_severity`
+    returns True once done, False while the incident is not readable yet, and
+    may raise (recorded on the event, retried next tick)."""
+    out = {"raised": 0, "waiting": 0, "failed": 0}
+    for ev in settle_due(state["events"], now):
+        try:
+            done = raise_severity(ev)
+        except Exception as ex:  # noqa: BLE001 -- recorded, retried
+            ev["severity_error"] = f"{type(ex).__name__}: {str(ex)[:200]}"
+            out["failed"] += 1
+            save(state, path)
+            continue
+        if done:
+            ev["severity_set"], ev["severity_error"] = SIEM_SEVERITY, None
+            out["raised"] += 1
+            save(state, path)
+        else:
+            out["waiting"] += 1
+    return out
+
+
+def raise_siem_severity(ev: dict, *, load_scenario: Callable[[str], dict], client: Any,
+                        config: str) -> bool:
+    """Find the planted incident through the connector and set its severity."""
+    import planter_sources as PS
+    sc = trimmed(load_scenario(ev["scenario"]), ev["label"])
+    item = sc["items"][0]
+    entry = {"config": config, "host": item.get("host", ""), "token": ev["token"]}
+    ids = PS.find(client, sc, entry)
+    if not ids:
+        return False
+    for iid in ids:
+        res = client.connectors.execute(sc["connector"], "update_incident_severity", config=config,
+                                        params={"incident_id": iid, "severity": SIEM_SEVERITY})
+        if not getattr(res, "ok", False):
+            raise RuntimeError(f"update_incident_severity {iid}: {str(getattr(res, 'message', res))[:150]}")
+    return True
+
+
 # ----------------------------------------------------------------- detection --
 def ingestion_gaps(schedules: list[dict], wf_active: Callable[[str], Optional[bool]],
                    sources: tuple[str, ...] = tuple(INGEST_KEYS)) -> list[dict]:
@@ -227,9 +283,13 @@ def _like(field: str, value: str) -> dict:
 def find_alerts(client: Any, token: str) -> list[dict]:
     """Alerts on the box whose name or description carries `token`."""
     q = {"logic": "OR", "filters": [_like("name", token), _like("description", token)]}
-    d = client.post("/api/query/alerts?$limit=5", q)
+    d = client.post("/api/query/alerts?$limit=25", q)
     d = d if isinstance(d, dict) else d.json()
-    return d.get("hydra:member", [])
+    # `like %1.0.0.2%` also matches 11.0.0.29 or a CVE title; keep only alerts
+    # that carry the token as a whole word (an address does not end in a digit).
+    pat = re.compile(rf"(?<![\w.]){re.escape(token)}(?![\w]|\.\d)")
+    return [a for a in d.get("hydra:member", [])
+            if pat.search(f"{a.get('name') or ''} {a.get('description') or ''}")]
 
 
 def locate(ev: dict, alerts_for: Callable[[str], list[dict]], hunt_text: str,
@@ -379,8 +439,12 @@ def cmd_tick(a) -> int:
                                configs=state["configs"], env=env, state=state,
                                used_path=str(Path(a.state).with_name("edr_used.json")))
         res = tick(state, a.state, time.time(), plant)
+        sres = settle(state, a.state, time.time(), lambda ev: raise_siem_severity(
+            ev, load_scenario=planter.load_scenario, client=_client(state["plant_env"]),
+            config=state["configs"]["fortisiem"]))
         left = sum(1 for e in state["events"] if e["status"] == "pending")
-        print(f"soak tick: planted {res['planted']}, failed {res['failed']}, pending {left}")
+        print(f"soak tick: planted {res['planted']}, failed {res['failed']}, pending {left}; "
+              f"siem severity raised {sres['raised']}, waiting {sres['waiting']}, failed {sres['failed']}")
         return 0
 
 

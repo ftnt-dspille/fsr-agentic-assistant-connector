@@ -286,10 +286,22 @@ def _write_schedule(mr, name: str, wf_iri: str, cron: str, timezone: str,
     _schedule_put(mr, body)
 
 
+def _runner_exists(mr, wf_iri: str) -> bool:
+    """Is the runner playbook still on the box? Only a clear not-found says no:
+    a transport hiccup must not push a second runner over a live one."""
+    try:
+        got = mr(wf_iri, "GET")
+    except Exception as e:  # noqa: BLE001
+        return not ("404" in str(e) or "not found" in str(e).lower())
+    if isinstance(got, dict) and (got.get("status") == 404 or got.get("status_code") == 404):
+        return False
+    return True
+
+
 def save_hunt(config: dict, params: dict) -> dict:
     """Create or edit a hunt (idempotent on `name`; an omitted field keeps its
     current value). Persists the definition, pushes the runner playbook when it
-    is new or its configuration changed, and writes the FortiSOAR scheduler row
+    is new, its configuration changed or it is gone from the box, and writes the FortiSOAR scheduler row
     (paused when `enabled` is false). Returns {ok, name, created, enabled}."""
     _check_params(SaveHuntParams, params)
     name = _clean_name(params.get("name"))
@@ -324,7 +336,10 @@ def save_hunt(config: dict, params: dict) -> dict:
     wf_iri = (cur or {}).get("wf_iri")
     wf_uuid = (cur or {}).get("wf_uuid")
     coll_uuid = (cur or {}).get("collection_uuid")
-    if cur is None or not wf_iri or agent_config != cur.get("agent_config"):
+    # A runner that an install removed leaves the schedule firing into nothing:
+    # saving the hunt again must bring it back, not only when it is new or changed.
+    if (cur is None or not wf_iri or agent_config != cur.get("agent_config")
+            or not _runner_exists(mr, wf_iri)):
         compiled = _compile_hunt_runner(name, agent_config)
         if not compiled["ok"]:
             return _err("compile_failed", "hunt runner playbook did not compile",

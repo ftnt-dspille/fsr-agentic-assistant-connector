@@ -33,7 +33,7 @@ playbooks:
           source: ServiceNow
           sourceId: "{{ vars.item.sys_id }}"
           ticketID: "{{ vars.item.number }}"
-          severity: /api/3/picklists/58d0753f-f7e4-403b-953c-b0f521eab7ba
+          severity: High
         step_variables: []
         next: Mark Ingested
 

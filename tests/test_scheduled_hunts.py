@@ -383,3 +383,24 @@ def test_the_ops_are_registered_with_info_json_and_the_dispatch_table():
     names = {o["operation"] for o in info["operations"]}
     for op in ("list_hunts", "save_hunt", "delete_hunt", "run_hunt", "shift_summary"):
         assert op in names and op in ops._LIVE_OPERATIONS
+
+
+def test_saving_again_republishes_a_runner_an_install_removed(tmp_db, box, pushes, monkeypatch):
+    save()
+    assert len(pushes) == 1
+    real = box.__call__
+
+    def gone(url, method, body=None, **kw):
+        if method.upper() == "GET" and url == "/api/3/workflows/wf-1":
+            raise RuntimeError("404 Not Found")
+        return real(url, method, body, **kw)
+    monkeypatch.setattr(ops_common, "_make_request", lambda: gone)
+    out = ops_hunts.save_hunt({}, {"name": "c2-sweep"})
+    assert out["ok"] and len(pushes) == 2
+    (row,) = box.schedules
+    assert row["kwargs"]["wf_iri"] == "/api/3/workflows/wf-2"
+    # A transport error that is not a not-found never pushes a second runner.
+    monkeypatch.setattr(ops_common, "_make_request", lambda: (lambda u, m, body=None, **k: (_ for _ in ()).throw(
+        RuntimeError("connection reset")) if u == "/api/3/workflows/wf-2" and m.upper() == "GET" else real(u, m, body, **k)))
+    ops_hunts.save_hunt({}, {"name": "c2-sweep"})
+    assert len(pushes) == 2
