@@ -55,8 +55,8 @@ def _pinned_framework() -> str | None:
 
 
 def verify(target: str, *, max_calls: int, settle: int, verbose: bool,
-           build_id: str | None = None) -> int:
-    fsr = LiveFSR.from_env()
+           build_id: str | None = None, fsr: "LiveFSR | None" = None) -> int:
+    fsr = fsr or LiveFSR.from_env()
     fsr.version = target  # pin execute() to dispatch the target version row
     pin = _pinned_framework()
     print(f">> verifying all workers on {fsr.base}")
@@ -207,6 +207,43 @@ def verify(target: str, *, max_calls: int, settle: int, verbose: bool,
     return 1
 
 
+RECYCLE_PAUSE = 12  # seconds: a publish recycles every worker within ~5s on a quiet box
+
+
+def recycle_workers(fsr: "LiveFSR") -> None:
+    """The REST-only worker recycle (no ssh): open the installed connector in the dev workspace and
+    publish that twin back, which touches the config ini every integrations worker watches."""
+    import time
+    from fsr_live import CONNECTOR
+    fsr.client.connectors.republish(CONNECTOR)
+    time.sleep(RECYCLE_PAUSE)
+
+
+def verify_and_recycle(target: str, *, max_calls: int, settle: int, verbose: bool,
+                       build_id: str | None = None, fsr: "LiveFSR | None" = None,
+                       recycle: bool = True, _recycler=None) -> int:
+    """Every worker on the target, or recycle ONCE and look again, or fail loudly.
+
+    An install (Import Wizard, tgz $replace) can leave long-lived workers on the code they already
+    imported. A stale reading is therefore not the end: recycle the workers over REST and re-probe.
+    A reading that is still wrong after the recycle is a real failure (rc 1), never a quiet pass."""
+    fsr = fsr or LiveFSR.from_env()
+    kw = dict(max_calls=max_calls, settle=settle, verbose=verbose, build_id=build_id, fsr=fsr)
+    rc = verify(target, **kw)
+    if rc == 0 or not recycle:
+        return rc
+    print("\n>> workers are not all on the target: recycling them (connector republish) and re-checking")
+    try:
+        (_recycler or recycle_workers)(fsr)
+    except Exception as e:  # noqa: BLE001 -- the recycle failing is itself the failure to report
+        print(f"FAIL: the worker recycle did not run ({type(e).__name__}: {e}); workers may still serve old code")
+        return 1
+    rc = verify(target, **kw)
+    if rc != 0:
+        print("FAIL: workers are still not on the target after a recycle")
+    return rc
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", default=None,
@@ -221,6 +258,9 @@ def main(argv=None) -> int:
                     help="expected content fingerprint of the shipped code "
                          "(see scripts/build_fingerprint.py). Catches the "
                          "same-version no-op install a version string cannot.")
+    ap.add_argument("--recycle", action="store_true",
+                    help="when a worker is stale, recycle the workers over REST (connector republish) "
+                         "and re-check once; still stale = fail")
     ap.add_argument("--tarball", default=None,
                     help="compute --build-id from this built .tgz")
     args = ap.parse_args(argv)
@@ -231,8 +271,8 @@ def main(argv=None) -> int:
 
         from build_fingerprint import from_tarball
         build_id = from_tarball(Path(args.tarball))
-    return verify(target, max_calls=args.max_calls, settle=args.settle,
-                  verbose=not args.quiet, build_id=build_id)
+    return verify_and_recycle(target, max_calls=args.max_calls, settle=args.settle,
+                              verbose=not args.quiet, build_id=build_id, recycle=args.recycle)
 
 
 if __name__ == "__main__":
