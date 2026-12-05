@@ -89,6 +89,41 @@ def _vkey(v: str) -> tuple[int, ...]:
 
 
 
+def _main_ref(repo: Path) -> str:
+    """The repo's remote main as a ref ('refs/remotes/<remote>/main'), or '' when it has none.
+    The remote is the one local main tracks (the framework's is not origin), else origin."""
+    rem = _git(repo, "for-each-ref", "--format=%(upstream:remotename)", "refs/heads/main") or "origin"
+    ref = f"refs/remotes/{rem}/main"
+    return ref if _git(repo, "rev-parse", "--verify", "-q", ref) else ""
+
+
+def _main_info_version(repo: Path, *relpaths: str) -> "tuple[str, str]":
+    """(version, where) from the first info.json found on the repo's REMOTE main (`git show`), never the working
+    tree: a shared checkout can sit on a stale local branch (a box that matches main then looks 'ahead').
+    Falls back to the working tree only when the repo has no remote main ref, and says so in `where`."""
+    ref = _main_ref(repo)
+    for rel in relpaths:
+        if ref:
+            try:
+                v = str(json.loads(_git(repo, "show", f"{ref}:{rel}")).get("version") or "")
+            except ValueError:
+                v = ""
+            if v:
+                return v, ref.replace("refs/remotes/", "")
+        v = str(_read_json(repo / rel).get("version") or "")
+        if v and not ref:
+            return v, "working tree (no remote main)"
+    return "", ""
+
+
+def _connector_main_version() -> str:
+    return _main_info_version(ROOT, "connector-fsr-agentic-assistant/info.json")[0]
+
+
+def _widget_main_version(widget_repo: Path) -> "tuple[str, str]":
+    return _main_info_version(widget_repo, "widget/info.json", "info.json")
+
+
 def connector_version_check(box_v: str, local_v: str, runs_tree: bool) -> "Check":
     """Box connector version against the tree's.
 
@@ -177,6 +212,35 @@ def check_repos() -> list[Check]:
         if counts and behind not in ("0", "?"):
             fix = f"git -C {repo} pull --ff-only"
         out.append(Check("local", f"repo:{label}", status, ", ".join(bits), fix))
+    return out
+
+
+def check_checkouts_vs_main() -> list[Check]:
+    """Which branch each shared checkout is on, and how far behind remote main it is. Reported on its own: the
+    box version checks compare against remote main, so a stale checkout no longer shows up as a version
+    mismatch; this is where it shows up instead."""
+    out = []
+    repos = {"connector": ROOT, "framework": FRAMEWORK, "root": WIDGETS,
+             **{n: WIDGETS / "widgets-src" / n for n in WIDGET_NAMES}}
+    for label, repo in repos.items():
+        if not (repo / ".git").exists():
+            continue
+        branch = _git(repo, "branch", "--show-current") or "(detached)"
+        ref = _main_ref(repo)
+        if not ref:
+            out.append(Check("local", f"checkout:{label}", "SKIP", f"on {branch}, no remote main ref to compare"))
+            continue
+        behind = _git(repo, "rev-list", "--count", f"HEAD..{ref}") or "?"
+        short = ref.replace("refs/remotes/", "")
+        if branch == "main" and behind in ("0", "?"):
+            out.append(Check("local", f"checkout:{label}", "PASS", f"on main, level with {short}"))
+        elif behind in ("0", "?"):
+            out.append(Check("local", f"checkout:{label}", "PASS", f"on {branch} (contains {short}); versions are compared with {short}"))
+        else:
+            out.append(Check("local", f"checkout:{label}", "WARN",
+                             f"on {branch}, {behind} commit(s) behind {short}: files read from this checkout are stale; "
+                             f"box versions are compared with {short}",
+                             "work in an agent tree (make agent-tree); never switch a shared checkout"))
     return out
 
 
@@ -481,7 +545,8 @@ def check_box(env: dict, use_ssh: bool, ssh_host: str,
         out.append(Check("box", "worker builds", "PASS",
                          f"{len(pids)} sampled worker(s), one build ({h.get('build_id')})"))
 
-    local_v = str(_connector_info().get("version") or "")
+    # The box is compared with remote main (what the batch ships), not whatever branch this checkout is on.
+    local_v = _connector_main_version() or str(_connector_info().get("version") or "")
     box_v = str(h.get("connector_version") or "")
     sys.path.insert(0, str(ROOT / "scripts"))
     import build_fingerprint
@@ -529,7 +594,7 @@ def check_box(env: dict, use_ssh: bool, ssh_host: str,
         out.append(Check("box", "wire contract", "PASS",
                          f"contract {h.get('contract_version')}"))
 
-    out.append(_widget_on_box(c))
+    out.extend(_widget_on_box(c))
     out.extend(_integrations(c))
     if required_for:
         out.append(_required_set(c, required_for))
@@ -683,22 +748,38 @@ def _dev_patch_marker(ssh_host: str, release: bool,
     return Check("box", "dev push", "WARN", f"dev-pushed working tree ({which})")
 
 
-def _widget_on_box(c) -> Check:
-    local = _widget_version()
+WIDGET_NAMES = ("agenticAssistant", "agenticAssistantMonitor")
+
+
+def _widget_on_box(c) -> "list[Check]":
+    """Each widget's box version against its repo's remote main info.json (not the checkout's working tree)."""
     try:
         members = c.get("/api/3/widgets", params={"$limit": 500}).get("hydra:member", [])
     except Exception as e:  # noqa: BLE001
-        return Check("box", "widget version", "SKIP", str(e)[:80])
-    box = next((m.get("version") for m in members if m.get("name") == "agenticAssistant"),
-               None)
-    if not box:
-        return Check("box", "widget version", "FAIL", "agenticAssistant not installed",
-                     "make dev-ship BOX=<alias> (after make integrate)")
-    if box == local:
-        return Check("box", "widget version", "PASS", f"box = tree = {box}")
-    return Check("box", "widget version", "WARN",
-                 f"box runs {box}, tree is {local}: the live sweep drives {box}",
-                 "make dev-ship BOX=<alias> (after make integrate)")
+        return [Check("box", "widget version", "SKIP", str(e)[:80])]
+    out = []
+    for name in WIDGET_NAMES:
+        label = "widget version" if name == "agenticAssistant" else f"widget version {name}"
+        local, where = _widget_main_version(WIDGETS / "widgets-src" / name)
+        box = next((m.get("version") for m in members if m.get("name") == name), None)
+        if not local:
+            out.append(Check("box", label, "SKIP", f"{name}: no info.json on remote main to compare with"))
+        elif not box:
+            if name == "agenticAssistant":
+                out.append(Check("box", label, "FAIL", f"{name} not installed",
+                                 "make dev-ship BOX=<alias> (after make integrate)"))
+            else:
+                out.append(Check("box", label, "SKIP", f"{name} not installed"))
+        elif box == local:
+            out.append(Check("box", label, "PASS", f"box = {where} = {box}"))
+        elif _vkey(box) > _vkey(local):
+            out.append(Check("box", label, "WARN",
+                             f"box runs {box}, ahead of {where} {local}: a per-change deploy not yet promoted"))
+        else:
+            out.append(Check("box", label, "WARN",
+                             f"box runs {box}, {where} is {local}: the live sweep drives {box}",
+                             "make dev-ship BOX=<alias> (after make integrate)"))
+    return out
 
 
 def _integrations(c) -> list[Check]:
@@ -918,7 +999,7 @@ def main() -> int:
         return wait_for_build(_load_env(Path(a.env)), a.expect_build)
 
     t0 = time.monotonic()
-    local_fns = [check_dev_env, check_repos, check_stale_clones, check_framework_resolution,
+    local_fns = [check_dev_env, check_repos, check_checkouts_vs_main, check_stale_clones, check_framework_resolution,
                  check_framework_release, check_release_notes, check_identity_and_matrix,
                  check_env_leaks, check_llm_gateway, check_local_models]
     checks: list[Check] = []
