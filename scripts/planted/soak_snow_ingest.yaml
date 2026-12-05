@@ -1,0 +1,52 @@
+collection: Soak Ticket Intake
+description: Ingest new ServiceNow planted-test tickets as alerts (S2 soak).
+visible: true
+
+playbooks:
+  - name: Soak ServiceNow Ingest
+    is_active: true
+    steps:
+      - name: start
+        type: start
+        next: Find New Tickets
+
+      - name: Find New Tickets
+        type: connector
+        connector: servicenow
+        operation: advance_search
+        config: mock-snow
+        params:
+          table_name: incident
+          adv_query: "sysparm_query=short_descriptionLIKENEEDLE-TEST^active=true^state=1"
+          sysparm_limit: "50"
+        next: Create Alerts
+
+      - name: Create Alerts
+        type: create_record
+        module: alerts
+        operation: Replace
+        for_each:
+          item: "{{ vars.steps.Find_New_Tickets.data.result }}"
+        fields:
+          name: "{{ vars.item.short_description }}"
+          description: "{{ vars.item.description }}"
+          source: ServiceNow
+          sourceId: "{{ vars.item.sys_id }}"
+          ticketID: "{{ vars.item.number }}"
+          severity: /api/3/picklists/58d0753f-f7e4-403b-953c-b0f521eab7ba
+        step_variables: []
+        next: Mark Ingested
+
+      - name: Mark Ingested
+        type: connector
+        connector: servicenow
+        operation: update_servicenow_ticket
+        config: mock-snow
+        for_each:
+          item: "{{ vars.steps.Find_New_Tickets.data.result }}"
+        params:
+          table_name: incident
+          sys_id: "{{ vars.item.sys_id }}"
+          payload:
+            state: "In Progress"
+            work_notes: "Ingested into FortiSOAR as an alert."
