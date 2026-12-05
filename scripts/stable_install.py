@@ -405,6 +405,27 @@ def publish_and_retire(client, expect: dict, bumps: list[dict]) -> None:
                 _say(f"retired   : {name} {r.version} (no dashboard names it)")
 
 
+def ensure_workers(client, connector: str, version: str, tgz: "Path | None") -> None:
+    """After EVERY stable install (new, resumed or skipped) every integrations worker must run the
+    installed code. Live: the Import Wizard does not reliably refresh the long-lived workers, and a
+    reading taken before they settle is a coin flip. So: probe every worker; when one is stale,
+    recycle them over REST (connector republish, no ssh) and probe again; still wrong = fail loudly
+    (the record stays, so the next `make stable` re-checks without re-importing)."""
+    import verify_workers as vw
+    from fsr_live import LiveFSR
+    build_id = None
+    if tgz is not None and Path(tgz).is_file():
+        from build_fingerprint import from_tarball
+        build_id = from_tarball(Path(tgz))
+    fsr = LiveFSR(config="", version=version, client=client)
+    rc = vw.verify_and_recycle(version, max_calls=120, settle=25, verbose=False, build_id=build_id,
+                               fsr=fsr, recycle=True)
+    if rc != 0:
+        raise SystemExit(f"stable: not every worker is on {connector} {version} (see above), even after a "
+                         f"recycle. Re-run `make stable BOX=<alias>`: nothing is re-imported.")
+    _say(f"workers   : every worker is on {version}")
+
+
 @retrying("reading the box back")
 def installed_state(client, expect: dict, bumps: list[dict]) -> dict:
     """Read the box back: the connector and widget versions it now reports."""
@@ -507,6 +528,7 @@ def main(argv: list[str] | None = None) -> int:
         keep_default_config(client, cname0, default_before)
         publish_and_retire(client, expect, [])
     installed = installed_state(client, expect, [])
+    ensure_workers(client, cname0, expect["connector"]["version"], conn_tgz)
     rec.write_text(json.dumps({"status": "installed", "heads": heads, "framework": fw_ver,
                                "installed": installed, "artifacts": planned}, indent=2))
     result = {"skipped": all(a == "skip" for a in actions.values()), "installed": installed,

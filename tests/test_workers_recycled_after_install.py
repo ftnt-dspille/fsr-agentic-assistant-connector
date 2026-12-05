@@ -1,0 +1,131 @@
+"""An install must leave EVERY integrations worker on the new code, or fail loudly.
+
+Live: after `make stable`, live sanity's `workers` check failed (six workers "not on the pinned
+framework") while all six ran ONE bundled build. Two defects:
+  * the bundled-framework rule only knew <base>.post1.devN+g<sha>; a wheel built with framework main
+    exactly ON a release tag is a bare <base>, and was read as the wrong framework;
+  * nothing recycled stale workers: the check only reported them, and `make stable` never ran it.
+No box: fake clients, a throwaway framework repo.
+"""
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import doctor  # noqa: E402
+import stable_install as si  # noqa: E402
+import verify_workers as vw  # noqa: E402
+
+GIT = ["-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+
+
+def _git(repo, *a):
+    return subprocess.run(["git", *GIT, "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture()
+def fw_repo(tmp_path):
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "a")
+    _git(tmp_path, "tag", "v0.14.1")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "b")
+    _git(tmp_path, "tag", "v0.14.4")
+    _git(tmp_path, "checkout", "-q", "-b", "other")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "side")
+    _git(tmp_path, "tag", "v0.14.9")  # a tag that is NOT on main
+    return tmp_path
+
+
+def test_a_wheel_built_exactly_on_a_release_tag_is_the_bundled_framework(fw_repo):
+    assert doctor._bundled_framework("0.14.4", "0.14.1", fw_repo) is not None
+    assert doctor._framework_on_box("0.14.4", "0.14.1", "index", None, False, repo=fw_repo).status == "PASS"
+
+
+def test_a_bare_version_older_than_the_pin_or_off_main_or_unknown_still_fails(fw_repo):
+    assert doctor._bundled_framework("0.14.0", "0.14.1", fw_repo) is None
+    assert doctor._bundled_framework("0.14.9", "0.14.1", fw_repo) is None   # tag exists, not on main
+    assert doctor._bundled_framework("0.15.0", "0.14.1", fw_repo) is None   # no such tag
+
+
+def worker(pid, ver="0.6.40", fw="0.14.1", build="b1"):
+    return {"ok": True, "pid": pid, "connector_version": ver, "fsr_playbooks_version": fw, "build_id": build,
+            "package": "p", "reference_db_present": True}
+
+
+class FakeFSR:
+    """Each probe round serves the next worker set, round-robin; recycle() swaps to the fixed set."""
+    def __init__(self, before, after):
+        self.sets, self.i, self.version, self.base, self.client = [before, after], 0, "0.6.40", "box", None
+        self.recycled = 0
+        self.n = 0
+
+    def execute(self, op, params=None, timeout=30):
+        ws = self.sets[min(self.recycled, 1)]
+        self.n += 1
+        return NS(error=None, status=200, data=ws[self.n % len(ws)])
+
+
+def run(fsr, recycle, monkeypatch):
+    monkeypatch.setattr(vw, "_pinned_framework", lambda: "0.14.1")
+    monkeypatch.setattr(vw, "_framework_ok", lambda fw, pin: fw in (None, "unknown", pin))
+
+    def recycler(f):
+        f.recycled += 1
+    return vw.verify_and_recycle("0.6.40", max_calls=30, settle=6, verbose=False, fsr=fsr,
+                                 recycle=recycle, _recycler=recycler)
+
+
+def test_a_stale_worker_is_recycled_and_the_recheck_passes(monkeypatch):
+    stale = [worker(1), worker(2, ver="0.6.39", fw="0.14.0", build="old")]
+    fsr = FakeFSR(stale, [worker(1), worker(2)])
+    assert run(fsr, True, monkeypatch) == 0
+    assert fsr.recycled == 1
+
+
+def test_without_the_recycle_a_stale_worker_fails_and_nothing_is_recycled(monkeypatch):
+    stale = [worker(1), worker(2, ver="0.6.39")]
+    fsr = FakeFSR(stale, [worker(1), worker(2)])
+    assert run(fsr, False, monkeypatch) == 1
+    assert fsr.recycled == 0
+
+
+def test_workers_still_stale_after_the_recycle_fail_loudly(monkeypatch, capsys):
+    stale = [worker(1), worker(2, ver="0.6.39")]
+    fsr = FakeFSR(stale, stale)
+    assert run(fsr, True, monkeypatch) == 1
+    assert "still not on the target after a recycle" in capsys.readouterr().out
+
+
+def test_stable_install_runs_the_workers_gate_after_the_import(monkeypatch):
+    seen = {}
+
+    def fake(target, **kw):
+        seen.update(target=target, recycle=kw["recycle"], fsr=kw["fsr"])
+        return 0
+    monkeypatch.setattr(vw, "verify_and_recycle", fake)
+    client = NS()
+    si.ensure_workers(client, "conn", "0.6.40", None)
+    assert seen["target"] == "0.6.40" and seen["recycle"] is True and seen["fsr"].client is client
+
+
+def test_stable_install_fails_loudly_when_workers_stay_stale(monkeypatch):
+    monkeypatch.setattr(vw, "verify_and_recycle", lambda *a, **k: 1)
+    with pytest.raises(SystemExit, match="not every worker is on"):
+        si.ensure_workers(NS(), "conn", "0.6.40", None)
+
+
+def test_main_calls_ensure_workers_after_installed_state():
+    src = (ROOT / "scripts" / "stable_install.py").read_text()
+    assert src.index("installed = installed_state(") < src.index("    ensure_workers(client, cname0") < src.index('"status": "installed"')
+
+
+def test_a_scheduler_row_whose_runner_playbook_is_gone_is_flagged():
+    rows = [{"name": "agent-hunt:a", "kwargs": {"wf_iri": "/api/3/workflows/x"}},
+            {"name": "agent-sched:b", "kwargs": {"wf_iri": "/api/3/workflows/y"}},
+            {"name": "other", "kwargs": {"wf_iri": "/api/3/workflows/z"}}]
+    assert doctor._missing_runners(rows, lambda iri: iri.endswith("y")) == ["agent-hunt:a"]
+    assert doctor._missing_runners(rows, lambda iri: True) == []
