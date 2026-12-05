@@ -418,6 +418,17 @@ def _playbook_run_context(playbook: str, playbook_uuid: str = "") -> dict | None
         return None
 
 
+def _plain_health_message(msg) -> str:
+    """A health-failure message for the analyst: drop the raw request line
+    ("HTTP 401 GET /rest/api/3/myself: ...") and the "Hint:" tail the
+    healthcheck appends for the model."""
+    import re
+    text = str(msg or "")
+    text = re.sub(r"\bHTTP \d{3} [A-Z]+ \S+:?\s*", "", text)
+    text = re.split(r"\s+Hint:", text)[0]
+    return text.strip()
+
+
 def _status_card_from_tool_result(w: dict, tool_name: str | None,
                                   idx: int) -> dict | None:
     """Map a tool_result into a non-gating `status_card` (contract 2.1.0 §5
@@ -441,13 +452,18 @@ def _status_card_from_tool_result(w: dict, tool_name: str | None,
             details.append({"label": "Status", "value": c["health_status"]})
         if c.get("version"):
             details.append({"label": "Version", "value": c["version"]})
-        sugg = c.get("suggestions") or []
+        # The framework prepends a model-directed instruction ("Stop calling
+        # this connector and emit emit_card(...)") to `suggestions` and echoes it
+        # as `retry_hint`. That is for the model, never the analyst.
+        hint = c.get("retry_hint")
+        sugg = [x for x in (c.get("suggestions") or [])
+                if isinstance(x, str) and x != hint and "emit_card" not in x]
         if sugg:
             details.append({"label": "What to do", "value": sugg[0]})
         return _as_frame(StatusCardFrame, {
             "type": "status_card", "id": f"status-{idx}",
             "variant": "connector_health", "severity": "error",
-            "title": title, "summary": c.get("message") or title,
+            "title": title, "summary": _plain_health_message(c.get("message")) or title,
             "details": details})
 
     # Explicit healthcheck_connector answer → ok/error status_card.
