@@ -107,7 +107,7 @@ export BOX_ENV BOX_SSH BOX_SSH_BIN
 export PATH := $(BOX_SSH_BIN):$(PATH)
 unexport ENV FSR_ENV SSH_HOST
 endif
-BOX_TARGETS := deploy release-ship ship-install verify dev-push ship-dev ship-dev-status ship-dev-restore live quick-live live-rows live-writes live-integration live-autonomy live-holds p3-proof ship-accept warmup health ssh workers logs bridge-check mcp-bridge-check configure eval-selfcheck eval-s1 eval-effect session-export daily-counts plant release-scores box-prep
+BOX_TARGETS := deploy release-ship ship-install verify dev-push ship-dev ship-dev-status ship-dev-restore live quick-live live-rows live-writes live-integration live-autonomy live-holds p3-proof ship-accept warmup health ssh workers logs bridge-check mcp-bridge-check configure eval-selfcheck eval-s1 eval-effect session-export daily-counts soak-start soak-install soak-report soak-preflight plant release-scores box-prep
 BUMP        ?= patch
 BOX_INTEG   := /opt/cyops-integrations/integrations
 BOX_PY      := /opt/cyops/configs/integrations/packages/integrations_env/bin/python
@@ -117,7 +117,7 @@ define with_env
 set -a; . "$(BOX_ENV)"; set +a; PATH="$(VENV)/bin:$$PATH"
 endef
 
-.PHONY: box-prep check integrate dev-ship batch-ship ship-install framework-path session-export daily-counts session-import session-summary setup live live-autonomy live-holds known-answer quality-gate dev-push quick-live doctor test mutants hooks ship-dev ship-dev-status ship-dev-restore regrade help deploy release-ship build verify warmup health ssh workers logs bridge-check matrix bump-framework local-turn live-utterances preflight t1-scenarios tool-sweep conv conv-suite models live-integration p3-proof ship-accept live-rows live-writes eval-s1 eval-effect configure eval-ab plant release-scores provision
+.PHONY: soak-start soak-install soak-report soak-preflight soak-tick box-prep check integrate dev-ship batch-ship ship-install framework-path session-export daily-counts session-import session-summary setup live live-autonomy live-holds known-answer quality-gate dev-push quick-live doctor test mutants hooks ship-dev ship-dev-status ship-dev-restore regrade help deploy release-ship build verify warmup health ssh workers logs bridge-check matrix bump-framework local-turn live-utterances preflight t1-scenarios tool-sweep conv conv-suite models live-integration p3-proof ship-accept live-rows live-writes eval-s1 eval-effect configure eval-ab plant release-scores provision
 
 # --- The three commands live in the root repo (scripts/check.sh, integrate.sh, dev_ship.sh, batch_ship.sh);
 # these forward there. The old connector install is `make ship-install` (the release path, user-run).
@@ -383,6 +383,24 @@ session-import: ## Import sessions from a connector sessions db FILE into the lo
 
 daily-counts: ## Per-day unattended counts (triaged, handled, escalated, errors) for BOX=<alias> from stored data; DAYS=7 SINCE=<ISO date> JSON=1 (read-only)
 	@FSRPB_DEV=1 $(PY) scripts/daily_counts.py --env "$(BOX_ENV)" $(if $(DAYS),--days $(DAYS),) $(if $(SINCE),--since $(SINCE),) $(if $(JSON),--json,)
+
+# --- S2 compressed soak: plant a week of normal volume over ~24h, then report ---
+# BOX = the box under test (read over REST); PLANT = the box that carries the generator
+# connectors (an ssh configuration per source host). Neither is deployed to.
+SOAK_STATE ?= $(REPO)/scratch/soak/run.json
+PLANT_ENV  := $(if $(PLANT),$(word 2,$(shell BOX='$(PLANT)' bash "$(REPO)/scripts/box.sh" --need env --make)),)
+soak-start: ## Plan the soak: BOX=<box under test> PLANT=<box with the generator configs> WEEK=<triaged in 7 days, from make daily-counts> [HOURS=24] [CONFIGS="fortisiem=NAME fortiedr=NAME servicenow=NAME"]
+	@test -n "$(PLANT_ENV)" -a -n "$(BOX_ENV)" -a -n "$(WEEK)" || { echo "soak-start: pass BOX=<alias> PLANT=<alias> WEEK=<n>"; exit 2; }
+	@FSRPB_DEV=1 $(PY) scripts/soak.py start --state "$(SOAK_STATE)" --plant-env "$(PLANT_ENV)" --watch-env "$(BOX_ENV)" \
+	  --week-triaged "$(WEEK)" --hours "$(or $(HOURS),24)" $(foreach c,$(CONFIGS),--config $(c))
+soak-tick: ## Plant what is due now (the launchd job runs this every few minutes)
+	@FSRPB_DEV=1 $(PY) scripts/soak.py tick --state "$(SOAK_STATE)"
+soak-preflight: ## Is every source's ingestion path alive on the box under test? (exit 1 names the dead ones)
+	@FSRPB_DEV=1 $(PY) scripts/soak.py preflight --state "$(SOAK_STATE)"
+soak-report: ## End-of-soak report: plants by source, per-hour and per-day counts, audit export, failed triage runs, missed tokens (exit 1 on any miss or failure; JSON=1)
+	@FSRPB_DEV=1 $(PY) scripts/soak.py report --state "$(SOAK_STATE)" $(if $(JSON),--json,)
+soak-install: ## Run soak-tick from launchd every 5 minutes, no Claude session needed (UNINSTALL=1 removes it)
+	@bash "$(REPO)/scripts/soak_launchd.sh" "$(REPO)" "$(PY)" "$(SOAK_STATE)" $(if $(UNINSTALL),uninstall,install)
 
 session-summary: ## Sessions per box per day, synthetic vs real, from the local store (BOX=<alias> DAYS=30)
 	@FSRPB_DEV=1 $(PY) scripts/session_store.py summary $(if $(RESOLVED_BOX),--box $(RESOLVED_BOX),) $(if $(DAYS),--days $(DAYS),)
