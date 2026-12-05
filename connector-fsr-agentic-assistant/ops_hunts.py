@@ -39,7 +39,7 @@ from .ops_autonomy import (
     _DISPOSITION_LABELS, _auto_triage_outcome, _picklist_text,
 )
 from .ops_chat import chat_turn
-from .ops_common import _check_params, _err, _require, _require_transport
+from .ops_common import _check_params, _err, _require, _require_transport, _runner_exists
 from .ops_health import _connector_name
 from .ops_monitor import _is_closed_status, _sources
 from .ops_playbooks_persist import push_playbook
@@ -284,18 +284,6 @@ def _write_schedule(mr, name: str, wf_iri: str, cron: str, timezone: str,
         kwargs={**existing.get("kwargs", {}), "wf_iri": wf_iri, "timezone": timezone},
         enabled=enabled)
     _schedule_put(mr, body)
-
-
-def _runner_exists(mr, wf_iri: str) -> bool:
-    """Is the runner playbook still on the box? Only a clear not-found says no:
-    a transport hiccup must not push a second runner over a live one."""
-    try:
-        got = mr(wf_iri, "GET")
-    except Exception as e:  # noqa: BLE001
-        return not ("404" in str(e) or "not found" in str(e).lower())
-    if isinstance(got, dict) and (got.get("status") == 404 or got.get("status_code") == 404):
-        return False
-    return True
 
 
 def save_hunt(config: dict, params: dict) -> dict:

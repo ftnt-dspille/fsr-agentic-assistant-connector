@@ -11,7 +11,7 @@ from .pydantic_models import (
 
 from .ops_common import (
     _check_params, _err, _import_fsr_playbooks, _reference_db_path, _require,
-    _require_transport, _serialize_errors,
+    _require_transport, _runner_exists, _serialize_errors,
 )
 from .ops_health import _connector_name
 from .ops_playbooks_persist import push_playbook
@@ -509,9 +509,11 @@ def update_scheduled_task(config: dict, params: dict) -> dict:
         "update_scheduled_task requires the FortiSOAR runtime.")
     if err:
         return err
-    # Recompile + re-push only when prompt/intent/agent_config changed.
+    # Recompile + re-push when prompt/intent/agent_config changed, or when an
+    # install removed the runner (the schedule would fire into nothing).
     if (prompt != cur["prompt"] or intent != cur["intent"]
-            or agent_config != cur.get("agent_config")):
+            or agent_config != cur.get("agent_config")
+            or not cur.get("wf_iri") or not _runner_exists(mr, cur["wf_iri"])):
         compiled = _compile_runner_playbook(name, intent, prompt, agent_config,
                                            allow_mutating=allow_mutating)
         if not compiled["ok"]:

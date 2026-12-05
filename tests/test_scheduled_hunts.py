@@ -404,3 +404,4 @@ def test_saving_again_republishes_a_runner_an_install_removed(tmp_db, box, pushe
         RuntimeError("connection reset")) if u == "/api/3/workflows/wf-2" and m.upper() == "GET" else real(u, m, body, **k)))
     ops_hunts.save_hunt({}, {"name": "c2-sweep"})
     assert len(pushes) == 2
+
