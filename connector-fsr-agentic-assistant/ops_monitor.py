@@ -32,13 +32,15 @@ from .ops_common import _check_params, _err, _require, _require_transport
 from .pydantic_models import MonitorCasesParams, MonitorFeedbackParams
 
 BUCKETS = ("handled", "needs_you", "reopened")
-VIEWS = ("list", "kpis", "policy", "tuning", "would_help")
+VIEWS = ("list", "kpis", "policy", "tuning", "would_help", "drift")
 
 _DEFAULT_HOURS = 24
 _POLICY_HOURS = 336          # two weeks, like the shadow table
 _HELP_HOURS = 336            # the would-help ranking reads as long as the policy views
 _DEFAULT_LIMIT = 50
 _MAX_LIMIT = 200
+_DRIFT_RECENT_HOURS = 24
+_DRIFT_BASELINE_HOURS = 168
 _MAX_STATUS_READS = 100      # live record reads per request, newest first
 
 # --- readiness thresholds (M4) ----------------------------------------------
@@ -46,6 +48,16 @@ _MAX_STATUS_READS = 100      # live record reads per request, newest first
 READY_MIN_SAMPLE = 20
 READY_MIN_AGREEMENT_PCT = 95
 READY_MAX_REOPEN_PCT = 5
+# --- drift thresholds (S3) ---------------------------------------------------
+# A rule has drifted when the recent window agrees with analysts at least this
+# many points less than the baseline before it, or reopens at least this many
+# points more (and past the readiness reopen limit). Both need enough cases in
+# each window to mean something; a thin window stays quiet.
+DRIFT_MIN_RECENT = 5
+DRIFT_MIN_BASELINE = 10
+DRIFT_AGREEMENT_DROP_PCT = 10
+DRIFT_REOPEN_RISE_PCT = 5
+DRIFT_MIN_ACTED = 3
 # --- tuning thresholds (M5) -------------------------------------------------
 TUNE_MIN_CLOSES = 5
 TUNE_MAX_REOPEN_PCT = 10
@@ -96,6 +108,52 @@ def rule_readiness(approved: int, rejected: int, right: int, wrong: int,
             "thresholds": {"min_sample": min_sample,
                            "min_agreement": min_agreement_pct / 100,
                            "max_reopen_rate": max_reopen_pct / 100}}
+
+
+def rule_drift(recent: dict, baseline: dict, *,
+               min_recent: int = DRIFT_MIN_RECENT,
+               min_baseline: int = DRIFT_MIN_BASELINE,
+               agreement_drop_pct: int = DRIFT_AGREEMENT_DROP_PCT,
+               reopen_rise_pct: int = DRIFT_REOPEN_RISE_PCT,
+               min_acted: int = DRIFT_MIN_ACTED,
+               max_reopen_pct: int = READY_MAX_REOPEN_PCT) -> dict:
+    """Has a rule's behaviour moved? ``recent`` and ``baseline`` each carry
+    ``right``, ``wrong``, ``acted`` and ``reopened``. Alert when the recent
+    agreement (right / rated) is at least ``agreement_drop_pct`` points below
+    the baseline's, or the recent reopen rate is at least ``reopen_rise_pct``
+    points above the baseline's and past ``max_reopen_pct``. A window with
+    fewer than ``min_recent`` (baseline: ``min_baseline``) ratings, or fewer
+    than ``min_acted`` actions for the reopen check, never alerts. Boundaries
+    are inclusive; the compare is integer cross-multiplication."""
+    def _n(w: dict) -> tuple[int, int]:
+        r, x = int(w.get("right") or 0), int(w.get("wrong") or 0)
+        return r, r + x
+    r_right, r_n = _n(recent)
+    b_right, b_n = _n(baseline)
+    reasons: list[str] = []
+    if r_n >= min_recent and b_n >= min_baseline:
+        # (b_right/b_n - r_right/r_n) * 100 >= drop, cleared of fractions.
+        if (b_right * r_n - r_right * b_n) * 100 >= agreement_drop_pct * b_n * r_n:
+            reasons.append(
+                f"Analyst agreement fell to {round(100 * r_right / r_n)}% from "
+                f"{round(100 * b_right / b_n)}% (a drop of {agreement_drop_pct} "
+                f"points or more).")
+    r_act, r_reo = int(recent.get("acted") or 0), int(recent.get("reopened") or 0)
+    b_act, b_reo = int(baseline.get("acted") or 0), int(baseline.get("reopened") or 0)
+    if r_act >= min_acted:
+        past_limit = r_reo * 100 > max_reopen_pct * r_act
+        # Baseline with no actions has a zero reopen rate.
+        rise = (r_reo * 100 * (b_act or 1) - b_reo * 100 * r_act
+                >= reopen_rise_pct * r_act * (b_act or 1))
+        if past_limit and rise:
+            reasons.append(
+                f"{round(100 * r_reo / r_act)}% of what it acted on was reopened, "
+                f"up from {round(100 * b_reo / b_act) if b_act else 0}%.")
+    return {"alert": bool(reasons), "reasons": reasons,
+            "recent": {"right": r_right, "wrong": r_n - r_right,
+                       "acted": r_act, "reopened": r_reo},
+            "baseline": {"right": b_right, "wrong": b_n - b_right,
+                         "acted": b_act, "reopened": b_reo}}
 
 
 def tuning_flag(closed: int, reopened: int, *, min_closes: int = TUNE_MIN_CLOSES,
@@ -432,6 +490,10 @@ def _view_list(params: dict) -> dict:
     rows, _ = _build_rows(params, hours, True, params.get("check_reopened") is not False)
     counts = _counts(rows)
     picked = [r for r in rows if bucket == "all" or r["bucket"] == bucket]
+    if params.get("rated"):
+        # Applied before the limit, so a caller that wants the rated cases (the
+        # feedback export) is not cut off by unrated ones newer than they are.
+        picked = [r for r in picked if r["feedback"]["right"] or r["feedback"]["wrong"]]
     return {"ok": True, "view": "list", "hours": hours, "bucket": bucket,
             "total": len(picked), "counts": counts,
             "rows": [_public(r) for r in picked[:limit]]}
@@ -579,9 +641,51 @@ def _view_would_help(params: dict) -> dict:
             **_would_help_summary(rows)}
 
 
+def _view_drift(params: dict) -> dict:
+    """Per rule, the recent window against the baseline window just before it:
+    analyst agreement from the ratings stored in each, and the reopen rate of
+    what the rule acted on. ``hours`` is the recent window (default 24),
+    ``baseline_hours`` the one before it (default 168). Read only."""
+    from .storage import default_storage
+    storage = default_storage()
+    recent_h = _hours(params, _DRIFT_RECENT_HOURS)
+    try:
+        base_h = float(params.get("baseline_hours") or _DRIFT_BASELINE_HOURS)
+    except (TypeError, ValueError):
+        base_h = _DRIFT_BASELINE_HOURS
+    if base_h <= 0:
+        base_h = _DRIFT_BASELINE_HOURS
+    now = time.time()
+    recent_since, base_since = now - recent_h * 3600, now - (recent_h + base_h) * 3600
+    fb_all = storage.rule_feedback_counts(base_since)
+    fb_recent = storage.rule_feedback_counts(recent_since)
+    rows, _ = _build_rows(params, recent_h + base_h, False,
+                          params.get("check_reopened") is not False)
+    rule_ids = set(fb_all) | {r["rule_id"] for r in rows if r["rule_id"]}
+    rules = []
+    for rid in sorted(rule_ids):
+        a, rc = fb_all.get(rid, {}), fb_recent.get(rid, {})
+        acted = [r for r in rows if r["rule_id"] == rid and r["action_kind"] == "taken"]
+        rec_rows = [r for r in acted if r["at"] >= recent_since]
+        base_rows = [r for r in acted if r["at"] < recent_since]
+        reo = lambda rs: sum(1 for r in rs if r["bucket"] == "reopened")  # noqa: E731
+        recent = {"right": rc.get("right", 0), "wrong": rc.get("wrong", 0),
+                  "acted": len(rec_rows), "reopened": reo(rec_rows)}
+        baseline = {"right": a.get("right", 0) - rc.get("right", 0),
+                    "wrong": a.get("wrong", 0) - rc.get("wrong", 0),
+                    "acted": len(base_rows), "reopened": reo(base_rows)}
+        rules.append({"rule_id": rid, **rule_drift(recent, baseline)})
+    return {"ok": True, "view": "drift", "hours": recent_h, "baseline_hours": base_h,
+            "alert": any(r["alert"] for r in rules), "rules": rules,
+            "thresholds": {"agreement_drop": DRIFT_AGREEMENT_DROP_PCT / 100,
+                           "reopen_rise": DRIFT_REOPEN_RISE_PCT / 100,
+                           "min_recent": DRIFT_MIN_RECENT,
+                           "min_baseline": DRIFT_MIN_BASELINE}}
+
+
 _VIEW_FNS = {"list": _view_list, "kpis": _view_kpis,
              "policy": _view_policy, "tuning": _view_tuning,
-             "would_help": _view_would_help}
+             "would_help": _view_would_help, "drift": _view_drift}
 
 
 def monitor_cases(config: dict, params: dict) -> dict:

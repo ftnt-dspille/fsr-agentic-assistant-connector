@@ -650,17 +650,19 @@
       "operation": "monitor_cases",
       "title": "Monitor Cases",
       "annotation": "monitor_cases",
-      "description": "The Monitor's read side for the cases the assistant triaged on its own. view=list: the handled-cases queue (one row per case: verdict, confidence, where it looked, what it did or would have done, when, a handled / needs_you / reopened bucket, and the analyst feedback), filtered by bucket and time window, newest first, capped with a total. view=kpis: outcome counts and analyst agreement. view=policy: per rule, a ready-to-enforce flag with its inputs. view=tuning: per detection rule, reopen rate and a safe-to-tune flag. view=would_help: the missing or failing sources ranked by how many uncertain cases each would have helped. Read only.",
+      "description": "The Monitor's read side for the cases the assistant triaged on its own. view=list: the handled-cases queue (one row per case: verdict, confidence, where it looked, what it did or would have done, when, a handled / needs_you / reopened bucket, and the analyst feedback), filtered by bucket and time window, newest first, capped with a total. view=kpis: outcome counts and analyst agreement. view=policy: per rule, a ready-to-enforce flag with its inputs. view=tuning: per detection rule, reopen rate and a safe-to-tune flag. view=would_help: the missing or failing sources ranked by how many uncertain cases each would have helped. view=drift: per rule, the recent window against the baseline before it, alerting when analyst agreement falls or the reopen rate rises past a threshold. Read only.",
       "category": "utilities",
       "is_config_required": true,
       "visible": true,
       "enabled": true,
       "parameters": [
-        {"name": "view", "title": "View", "type": "select", "options": ["list", "kpis", "policy", "tuning", "would_help"], "required": false, "editable": true, "visible": true, "value": "list", "description": "Which view to return."},
+        {"name": "view", "title": "View", "type": "select", "options": ["list", "kpis", "policy", "tuning", "would_help", "drift"], "required": false, "editable": true, "visible": true, "value": "list", "description": "Which view to return."},
         {"name": "bucket", "title": "Bucket", "type": "select", "options": ["all", "handled", "needs_you", "reopened"], "required": false, "editable": true, "visible": true, "value": "all", "description": "list only: which cases to show."},
         {"name": "hours", "title": "Hours", "type": "decimal", "required": false, "editable": true, "visible": true, "description": "Look-back window in hours (default 24 for list and kpis, 336 for policy and tuning)."},
         {"name": "limit", "title": "Limit", "type": "integer", "required": false, "editable": true, "visible": true, "description": "list only: most rows to return (default 50, max 200)."},
-        {"name": "check_reopened", "title": "Check Reopened", "type": "checkbox", "required": false, "editable": true, "visible": true, "value": true, "description": "Read each auto-closed record to spot one that is open again."}
+        {"name": "check_reopened", "title": "Check Reopened", "type": "checkbox", "required": false, "editable": true, "visible": true, "value": true, "description": "Read each auto-closed record to spot one that is open again."},
+        {"name": "rated", "title": "Rated Only", "type": "checkbox", "required": false, "editable": true, "visible": true, "value": false, "description": "list only: keep only cases an analyst rated, applied before the limit."},
+        {"name": "baseline_hours", "title": "Baseline Hours", "type": "decimal", "required": false, "editable": true, "visible": true, "description": "drift only: the window before Hours that the recent window is compared to (default 168)."}
       ],
       "output_schema": {
         "type": "object"
