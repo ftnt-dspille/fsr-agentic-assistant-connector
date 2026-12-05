@@ -428,6 +428,75 @@ def ensure_workers(client, connector: str, version: str, tgz: "Path | None") -> 
     _say(f"workers   : every worker is on {version}")
 
 
+# A scheduled hunt or task fires a runner playbook the connector GENERATED. The Import Wizard install
+# does not know those playbooks and has dropped them (live, twice), leaving the scheduler row firing
+# into nothing. Each prefix maps to the connector op that rebuilds the runner from the stored definition.
+RUNNER_REPUSH = (("agent-hunt:", "save_hunt"), ("agent-sched:", "update_scheduled_task"))
+
+
+def missing_runner_rows(rows: list[dict], exists) -> list[tuple[str, str, str]]:
+    """(schedule name, op, definition name) for each enabled scheduler row that references a runner
+    playbook which is gone. `exists(iri)` says whether the playbook is on the box."""
+    out = []
+    for r in rows:
+        name = str(r.get("name") or "")
+        iri = (r.get("kwargs") or {}).get("wf_iri")
+        if not iri or not r.get("enabled", True):
+            continue
+        for prefix, op in RUNNER_REPUSH:
+            if name.startswith(prefix) and not exists(iri):
+                out.append((name, op, name[len(prefix):]))
+    return out
+
+
+def repush_runners(rows: list[dict], exists, run_op) -> dict:
+    """Rebuild every missing runner: `run_op(op, params)` returns the op's result dict. Returns
+    {"restored": [names], "unresolved": [(name, why)]}; an unresolved one has no stored definition
+    to rebuild from (an orphan scheduler row)."""
+    restored, unresolved = [], []
+    for sched, op, defname in missing_runner_rows(rows, exists):
+        try:
+            res = run_op(op, {"name": defname})
+        except Exception as e:  # noqa: BLE001
+            unresolved.append((sched, f"{type(e).__name__}: {str(e)[:100]}"))
+            continue
+        if isinstance(res, dict) and res.get("ok"):
+            restored.append(sched)
+        else:
+            unresolved.append((sched, str((res or {}).get("message") or (res or {}).get("error") or res)[:120]))
+    return {"restored": restored, "unresolved": unresolved}
+
+
+def ensure_runners(client, connector: str) -> None:
+    """After every stable install: re-push the generated runner playbooks the scheduler still names,
+    then read the box back (doctor's 'scheduled runners' check) and fail loudly if any is still gone."""
+    def get_rows():
+        r = client.get("/api/wf/api/scheduled/", params={"format": "json", "offset": 0, "limit": 2147483647})
+        return (r or {}).get("hydra:member") or (r or {}).get("results") or []
+
+    def exists(iri: str) -> bool:
+        try:
+            client.get(iri if iri.startswith("/") else "/" + iri)
+            return True
+        except Exception as e:  # noqa: BLE001
+            if "404" in str(e) or "not found" in str(e).lower():
+                return False
+            raise
+
+    def run_op(op: str, params: dict) -> dict:
+        res = client.connectors.execute(connector, op, params=params)
+        return res.data if isinstance(getattr(res, "data", None), dict) else {"ok": bool(getattr(res, "ok", False))}
+    got = repush_runners(get_rows(), exists, run_op)
+    for n in got["restored"]:
+        _say(f"runner    : re-pushed the runner for {n}")
+    left = missing_runner_rows(get_rows(), exists)
+    if left:
+        raise SystemExit("stable: scheduler rows still point at a missing runner playbook: "
+                         + ", ".join(f"{n} ({dict(got['unresolved']).get(n, 'not rebuilt')})" for n, _, _ in left)
+                         + ". A row with no stored definition is an orphan: delete it on the box.")
+    _say("runners   : every enabled hunt and scheduled-task runner playbook exists")
+
+
 @retrying("reading the box back")
 def installed_state(client, expect: dict, bumps: list[dict]) -> dict:
     """Read the box back: the connector and widget versions it now reports."""
@@ -531,6 +600,7 @@ def main(argv: list[str] | None = None) -> int:
         publish_and_retire(client, expect, [])
     installed = installed_state(client, expect, [])
     ensure_workers(client, cname0, expect["connector"]["version"], conn_tgz)
+    ensure_runners(client, cname0)
     rec.write_text(json.dumps({"status": "installed", "heads": heads, "framework": fw_ver,
                                "installed": installed, "artifacts": planned}, indent=2))
     result = {"skipped": all(a == "skip" for a in actions.values()), "installed": installed,

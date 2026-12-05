@@ -598,6 +598,7 @@ def check_box(env: dict, use_ssh: bool, ssh_host: str,
     out.append(_scheduled_runners(c))
     out.append(_ingestion_schedules(c))
     out.extend(_integrations(c))
+    out.extend(_source_reads(c))
     if required_for:
         out.append(_required_set(c, required_for))
     return out
@@ -612,8 +613,8 @@ def _missing_runners(rows: list[dict], exists) -> list[str]:
     gone = []
     for r in rows:
         name = str(r.get("name") or "")
-        if not name.startswith(RUNNER_PREFIXES):
-            continue
+        if not name.startswith(RUNNER_PREFIXES) or not r.get("enabled", True):
+            continue                      # a paused schedule fires nothing
         iri = (r.get("kwargs") or {}).get("wf_iri")
         if iri and not exists(iri):
             gone.append(name)
@@ -926,6 +927,65 @@ def _integrations(c) -> list[Check]:
                          "uninstall the superseded versions on the box"))
     out.append(_local_catalog_vs_box(c, names))
     return out
+
+
+# The sources the soak and the hunts read from. A configuration that exists proves nothing: the FortiSIEM
+# supervisor VM sat powered off behind a healthy-looking config and nothing flagged it. So each source gets
+# one real, cheap read through its default configuration; a failed read is a FAIL, not a warning.
+SOURCE_READS = {
+    "fortinet-fortisiemv2": ("get_monitored_organizations", {}),
+    "fortinet-fortiedr": ("get_system_summary", {}),
+    "fortinet-fortiedrv2": ("get_system_summary", {}),
+    "servicenow": ("advance_search", {"table_name": "incident", "adv_query": "sysparm_query=active=true",
+                                      "sysparm_limit": "1"}),
+}
+
+
+def _source_read_check(name: str, version: str, config, run) -> Check:
+    """One real read against a source. `run(connector, op, config, params)` returns an object with
+    `ok` and `message`, or raises; either way not-ok is a FAIL naming the source and why."""
+    op, params = SOURCE_READS[name]
+    label = f"{name} {version} read"
+    try:
+        res = run(name, op, config, params)
+    except Exception as e:  # noqa: BLE001
+        return Check("source", label, "FAIL", f"{op} raised {type(e).__name__}: {' '.join(str(e).split())[:140]}",
+                     "start the source (a powered-off VM answers 502) or fix its configuration")
+    if getattr(res, "ok", False):
+        return Check("source", label, "PASS", f"{op} answered")
+    return Check("source", label, "FAIL", f"{op} failed: {' '.join(str(getattr(res, 'message', res)).split())[:140]}",
+                 "start the source (a powered-off VM answers 502) or fix its configuration")
+
+
+def _source_reads(c) -> list[Check]:
+    try:
+        rows = c.connectors.list_configured(refresh=True)
+    except Exception as e:  # noqa: BLE001
+        return [Check("source", "source reads", "SKIP", str(e)[:80])]
+    seen = {x.name: x for x in rows if x.name in SOURCE_READS}
+    if not seen:
+        return []
+
+    def run(name, op, config, params):
+        return c.connectors.execute(name, op, config=config, params=params)
+    out = []
+    ex = ThreadPoolExecutor(len(seen))
+    futs = {}
+    for n, x in seen.items():
+        cfgs = list(getattr(x, "configurations", None) or [])
+        default = next((g for g in cfgs if g.get("default") if isinstance(g, dict)), None) if cfgs and isinstance(cfgs[0], dict) \
+            else next((g for g in cfgs if getattr(g, "default", False)), None)
+        cfg = (default.get("name") if isinstance(default, dict) else getattr(default, "name", None)) if default else None
+        futs[ex.submit(_source_read_check, n, x.version or "?", cfg, run)] = n
+    deadline = time.monotonic() + 90
+    for f, n in futs.items():
+        try:
+            out.append(f.result(timeout=max(0.1, deadline - time.monotonic())))
+        except Exception:  # noqa: BLE001
+            out.append(Check("source", f"{n} read", "FAIL", "the read did not answer in time",
+                             "start the source or fix its configuration"))
+    ex.shutdown(wait=False, cancel_futures=True)
+    return sorted(out, key=lambda x: x.name)
 
 
 def _local_catalog_vs_box(c, names: list[str]) -> Check:

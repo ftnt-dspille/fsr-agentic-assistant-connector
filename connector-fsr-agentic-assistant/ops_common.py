@@ -265,6 +265,18 @@ _NO_TRANSPORT_MSG = (
 )
 
 
+def _runner_exists(mr, wf_iri: str) -> bool:
+    """Is the runner playbook still on the box? Only a clear not-found says no:
+    a transport hiccup must not push a second runner over a live one."""
+    try:
+        got = mr(wf_iri, "GET")
+    except Exception as e:  # noqa: BLE001
+        return not ("404" in str(e) or "not found" in str(e).lower())
+    if isinstance(got, dict) and (got.get("status") == 404 or got.get("status_code") == 404):
+        return False
+    return True
+
+
 def _require_transport(message: str | None = None):
     """Resolve the crudhub/pyfsr transport, or a ready-to-return error.
 

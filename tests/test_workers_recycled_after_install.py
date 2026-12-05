@@ -129,3 +129,24 @@ def test_a_scheduler_row_whose_runner_playbook_is_gone_is_flagged():
             {"name": "other", "kwargs": {"wf_iri": "/api/3/workflows/z"}}]
     assert doctor._missing_runners(rows, lambda iri: iri.endswith("y")) == ["agent-hunt:a"]
     assert doctor._missing_runners(rows, lambda iri: True) == []
+
+
+def test_runners_an_install_dropped_are_rebuilt_from_the_stored_definition():
+    rows = [{"name": "agent-hunt:EDR sweep", "enabled": True, "kwargs": {"wf_iri": "/api/3/workflows/gone"}},
+            {"name": "agent-sched:Daily review", "enabled": True, "kwargs": {"wf_iri": "/api/3/workflows/gone2"}},
+            {"name": "agent-sched:paused", "enabled": False, "kwargs": {"wf_iri": "/api/3/workflows/gone3"}},
+            {"name": "agent-hunt:alive", "enabled": True, "kwargs": {"wf_iri": "/api/3/workflows/ok"}},
+            {"name": "Ingestion_x", "enabled": True, "kwargs": {"wf_iri": "/api/3/workflows/gone4"}}]
+    ran = []
+
+    def run_op(op, params):
+        ran.append((op, params["name"]))
+        return {"ok": params["name"] != "Daily review"}
+    got = si.repush_runners(rows, lambda iri: iri.endswith(("ok",)), run_op)
+    assert ran == [("save_hunt", "EDR sweep"), ("update_scheduled_task", "Daily review")]
+    assert got["restored"] == ["agent-hunt:EDR sweep"] and got["unresolved"][0][0] == "agent-sched:Daily review"
+
+
+def test_main_makes_sure_runners_exist_after_the_workers_and_before_recording_installed():
+    src = (ROOT / "scripts" / "stable_install.py").read_text()
+    assert src.index("    ensure_workers(client, cname0") < src.index("    ensure_runners(client, cname0)") < src.index('"status": "installed"')
