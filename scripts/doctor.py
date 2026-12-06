@@ -1198,13 +1198,16 @@ def _local_catalog_vs_box(c, names: list[str]) -> Check:
                  f"{'; '.join(gaps)} -- a local run_op refuses those as unknown_operation",
                  "FSRPB_DB=<a DB warmed from this box> for --tools live / record_world")
 
-def wait_for_build(env: dict, want: str, timeout: float = 120.0) -> int:
+def wait_for_build(env: dict, want: str, timeout: float = box_patience.DEADLINE_S) -> int:
     """Poll health_check until every sampled worker reports build `want`.
 
     After a recycle the workers come back over several seconds, and an early
-    probe can land on one still importing. Settled = one full round of
-    HEALTH_PROBES answers, all on `want`."""
-    c = _client(env)
+    probe can land on one still importing, and the gateway can answer 502 while
+    it restarts. So the login is patient too (shared policy), and the wait runs
+    to the policy deadline. Settled = one full round of HEALTH_PROBES answers,
+    all on `want`."""
+    c = box_patience.retry_until(lambda: _client(env), what="login to the box",
+                                 transient=lambda _: None).value
     config = env.get("FSR_BUILDER_CONFIG_NAME") or None
     deadline = time.monotonic() + timeout
     seen: set = set()

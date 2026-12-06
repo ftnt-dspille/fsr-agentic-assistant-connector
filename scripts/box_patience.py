@@ -66,9 +66,10 @@ def transient_exception(e: BaseException) -> str | None:
     text = f"{name}: {e}".lower()
     if any(w in text for w in _TIMEOUT_WORDS) or name in ("ConnectionError", "ConnectTimeout"):
         return f"{name}"
-    status = getattr(e, "status_code", None)
-    if status in GATEWAY_STATUSES:
-        return f"HTTP {status} from the gateway"
+    # A pyfsr/FortiSOAR error carries status_code; a requests HTTPError carries it on .response.
+    for status in (getattr(e, "status_code", None), getattr(getattr(e, "response", None), "status_code", None)):
+        if status in GATEWAY_STATUSES:
+            return f"HTTP {status} from the gateway"
     return None
 
 
