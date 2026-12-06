@@ -597,6 +597,7 @@ def check_box(env: dict, use_ssh: bool, ssh_host: str,
     out.extend(_widget_on_box(c))
     out.append(_scheduled_runners(c))
     out.append(_ingestion_schedules(c))
+    out.append(_auto_triage_trigger(c))
     out.extend(_integrations(c))
     out.extend(_source_reads(c))
     if required_for:
@@ -674,6 +675,23 @@ def _dead_ingestion(rows: list[dict], state) -> list[str]:
         if got != "active":
             dead.append(f"{name} ({got})")
     return dead
+
+
+def _auto_triage_trigger(c) -> Check:
+    """Auto-triage is an on-create playbook the connector generated. An install that replaces the
+    connector has dropped it (live): nothing is then triaged and nothing says so."""
+    try:
+        r = c.post("/api/query/workflows?$limit=1", {"logic": "AND", "filters": [
+            {"field": "name", "operator": "like", "value": "%Agentic Assistant Auto-Triage%"}]})
+        rows = (r if isinstance(r, dict) else r.json()).get("hydra:member") or []
+    except Exception as e:  # noqa: BLE001
+        return Check("box", "auto-triage trigger", "SKIP", f"{type(e).__name__}: {str(e)[:80]}")
+    if not rows:
+        return Check("box", "auto-triage trigger", "WARN", "no auto-triage trigger playbook: new alerts are not triaged",
+                     "set_auto_triage (Monitor settings), or make stable restores it when it existed")
+    if not rows[0].get("isActive"):
+        return Check("box", "auto-triage trigger", "WARN", "the auto-triage trigger exists but is inactive")
+    return Check("box", "auto-triage trigger", "PASS", "an active auto-triage trigger playbook exists")
 
 
 def _ingestion_schedules(c) -> Check:

@@ -150,3 +150,50 @@ def test_runners_an_install_dropped_are_rebuilt_from_the_stored_definition():
 def test_main_makes_sure_runners_exist_after_the_workers_and_before_recording_installed():
     src = (ROOT / "scripts" / "stable_install.py").read_text()
     assert src.index("    ensure_workers(client, cname0") < src.index("    ensure_runners(client, cname0)") < src.index('"status": "installed"')
+
+
+class _Box:
+    def __init__(self, have):
+        self.have, self.calls = have, []
+        self.connectors = self
+
+    def post(self, url, q):
+        return {"hydra:member": [{"uuid": "wf1"}] if self.have else []}
+
+    def get(self, url):
+        return {"isActive": True, "steps": [{"name": "auto_triage", "arguments": {
+            "operation": "auto_triage", "config": "cfg-haiku",
+            "params": {"severities": ["High", "Critical"], "sources": [], "notify_target": "ops"}}}]}
+
+    def execute(self, connector, op, params=None):
+        self.calls.append((op, params))
+        return NS(ok=True, data={"ok": True})
+
+
+def test_auto_triage_settings_are_read_before_and_rebuilt_when_the_install_dropped_it():
+    saved = si.read_auto_triage(_Box(True))
+    assert saved == {"module": "alerts", "agent_config": "cfg-haiku", "enabled": True,
+                     "severities": ["High", "Critical"], "sources": [], "notify_target": "ops"}
+    gone = _Box(False)
+    assert si.restore_auto_triage(gone, "conn", saved) == "restored"
+    assert gone.calls == [("set_auto_triage", saved)]
+    assert si.restore_auto_triage(_Box(True), "conn", saved) == "present"
+    assert si.restore_auto_triage(gone, "conn", None) == "none to restore"
+
+
+def test_main_reads_auto_triage_before_the_import_and_restores_it_after_the_runners():
+    src = (ROOT / "scripts" / "stable_install.py").read_text()
+    assert src.index("auto_triage_before = read_auto_triage(client)") < src.index("run_import(client, zip_path")
+    assert src.index("    ensure_runners(client, cname0)") < src.index("restore_auto_triage(client, cname0, auto_triage_before)")
+
+
+def test_doctor_names_a_box_with_no_auto_triage_trigger():
+    class C:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def post(self, url, q):
+            return {"hydra:member": self.rows}
+    assert doctor._auto_triage_trigger(C([])).status == "WARN"
+    assert doctor._auto_triage_trigger(C([{"isActive": False}])).status == "WARN"
+    assert doctor._auto_triage_trigger(C([{"isActive": True}])).status == "PASS"
