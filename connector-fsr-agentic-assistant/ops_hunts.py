@@ -181,7 +181,9 @@ def _compile_hunt_runner(name: str, agent_config: str) -> dict:
         _import_fsr_playbooks, _reference_db_path, _serialize_errors,
     )
     fsr_playbooks = _import_fsr_playbooks()
-    playbook = {"playbooks": [{
+    # Its own collection: a push replaces the whole collection it names, so a
+    # shared default one made every save delete every other runner.
+    playbook = {"collection": f"Scheduled Hunt Runner -- {name}", "playbooks": [{
         "name": f"Scheduled Hunt Runner -- {name}",
         "steps": [
             {"name": "start", "type": "start", "next": "run_hunt"},
