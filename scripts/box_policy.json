@@ -1,0 +1,9 @@
+{
+  "_comment": "One patience policy for every call that reaches a FortiSOAR box (doctor, verify_workers, stable install, live sanity). Read by scripts/box_patience.py and by the widget harness live-sanity (fortisoar-widget-harness/scripts/live-sanity/checks.js). Change it here only.",
+  "call_timeout_s": 90,
+  "deadline_s": 300,
+  "backoff_start_s": 2,
+  "backoff_max_s": 20,
+  "slow_warn_s": 30,
+  "gateway_statuses": [502, 503, 504]
+}

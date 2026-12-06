@@ -22,6 +22,7 @@ import argparse
 import sys
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
+import box_patience  # noqa: E402
 from fsr_live import LiveFSR  # noqa: E402
 
 
@@ -68,6 +69,7 @@ def verify(target: str, *, max_calls: int, settle: int, verbose: bool,
     # pid -> {"version":..., "package":..., "count":N}
     workers: dict[int, dict] = {}
     errors: list[str] = []
+    slow: list[str] = []   # probes that answered only after retries: a WARN, never a FAIL
     calls = 0
     calls_since_new = 0
 
@@ -77,7 +79,20 @@ def verify(target: str, *, max_calls: int, settle: int, verbose: bool,
         # reachability -- don't pay (or fail on) the per-call models.list probe,
         # which matters when the default config points at an endpoint the box
         # can't reach (e.g. an internal Frank gateway).
-        res = fsr.execute("health_check", {"skip_llm_probe": True}, timeout=30)
+        # Patient, not fixed-short: a healthy but loaded box can take ~a minute to answer a
+        # probe, and a gateway 504 is retried, until the shared policy deadline.
+        try:
+            probe = box_patience.retry_until(
+                lambda: fsr.execute("health_check", {"skip_llm_probe": True},
+                                    timeout=box_patience.CALL_TIMEOUT_S),
+                what=f"health_check probe {calls}")
+        except box_patience.BoxUnresponsive as e:
+            errors.append(f"call {calls}: {e}")
+            calls_since_new = 0
+            continue
+        res = probe.value
+        if probe.slow:
+            slow.append(f"call {calls}: {probe.warn_detail()}")
         if res.error or res.status >= 400:
             errors.append(f"call {calls}: status={res.status} error={res.error}")
             calls_since_new = 0  # an error worker is itself a 'change'; keep probing
@@ -195,6 +210,10 @@ def verify(target: str, *, max_calls: int, settle: int, verbose: bool,
         # target AND we still saw workers -- but surface them loudly.
         if not workers:
             ok = False
+    if slow:
+        print(f"\nWARN: {len(slow)} health probe(s) slow but healthy (not a failure):")
+        for line in slow[:5]:
+            print("  -", line)
     if calls_since_new < settle and calls >= max_calls:
         print(f"\nWARN: hit --max-calls ({max_calls}) before the worker set "
               f"settled; coverage may be incomplete (raise --max-calls).")
