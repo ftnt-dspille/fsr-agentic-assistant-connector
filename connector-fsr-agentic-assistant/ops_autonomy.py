@@ -765,7 +765,10 @@ def _compile_auto_triage_playbook(module: str, agent_config: str,
     {ok, workflow_json?, errors}."""
     import yaml
     fsr_playbooks = _import_fsr_playbooks()
+    # Its own collection: a push replaces the whole collection it names, so the
+    # shared default one let every runner save delete this trigger.
     playbook = {
+        "collection": f"Agentic Assistant Auto-Triage -- {module}",
         "playbooks": [{
             "name": f"Agentic Assistant Auto-Triage -- {module}",
             "is_active": bool(enabled),
