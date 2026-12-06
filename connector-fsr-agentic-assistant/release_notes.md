@@ -1,5 +1,9 @@
 # Release notes
 
+## 0.6.47
+
+- Version-only bump: the code merged since 0.6.46 is unchanged, so a box that already has 0.6.46 can take it.
+
 ## 0.6.46
 
 - Version-only bump: the code merged since 0.6.45 is unchanged, so a box that already has 0.6.45 can take it.
