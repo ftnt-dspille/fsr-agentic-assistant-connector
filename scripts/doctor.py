@@ -49,6 +49,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from runner_orphans import RUNNER_PREFIXES, playbook_exists, runner_gaps, scheduler_rows  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 PKG = ROOT / "connector-fsr-agentic-assistant"
 HOME = Path.home()
@@ -605,46 +607,27 @@ def check_box(env: dict, use_ssh: bool, ssh_host: str,
     return out
 
 
-RUNNER_PREFIXES = ("agent-hunt:", "agent-sched:")
-
-
-def _missing_runners(rows: list[dict], exists) -> list[str]:
-    """Names of scheduler rows (hunts and scheduled agent tasks) whose runner playbook is gone.
-    `exists(iri)` says whether the playbook is still on the box. A row with no runner iri is skipped."""
-    gone = []
-    for r in rows:
-        name = str(r.get("name") or "")
-        if not name.startswith(RUNNER_PREFIXES) or not r.get("enabled", True):
-            continue                      # a paused schedule fires nothing
-        iri = (r.get("kwargs") or {}).get("wf_iri")
-        if iri and not exists(iri):
-            gone.append(name)
-    return gone
-
-
 def _scheduled_runners(c) -> Check:
     """A scheduled hunt or agent task fires a generated runner playbook. An install that replaces the
-    connector can leave the scheduler row pointing at a runner that no longer exists, and the schedule
-    then fires into nothing, quietly. Live: an unattended hunt runner was found missing after a stable install."""
+    connector can leave the scheduler row pointing at a runner that no longer exists. An enabled orphan
+    fires into nothing, quietly (FAIL). A disabled orphan fires nothing, but it is still a row whose
+    definition is gone, so it is reported as a row to delete (WARN). Live: an unattended hunt runner was
+    found missing after a stable install."""
     try:
-        resp = c.get("/api/wf/api/scheduled/", params={"format": "json", "offset": 0, "limit": 2147483647})
-        rows = (resp or {}).get("hydra:member") or (resp or {}).get("results") or []
-
-        def exists(iri: str) -> bool:
-            try:
-                c.get(iri if iri.startswith("/") else "/" + iri)
-                return True
-            except Exception as e:  # noqa: BLE001
-                if "404" in str(e) or "not found" in str(e).lower():
-                    return False
-                raise
-        gone = _missing_runners(rows, exists)
+        gaps = runner_gaps(scheduler_rows(c), lambda iri: playbook_exists(c, iri))
     except Exception as e:  # noqa: BLE001 - not knowing is not a pass
         return Check("box", "scheduled runners", "SKIP", f"{type(e).__name__}: {str(e)[:80]}")
-    if gone:
+    live = [g.name for g in gaps if g.enabled]
+    parked = [g.name for g in gaps if not g.enabled]
+    if live:
         return Check("box", "scheduled runners", "FAIL",
-                     f"{len(gone)} schedule(s) point at a runner playbook that is gone: {gone[:5]}",
+                     f"{len(live)} schedule(s) point at a runner playbook that is gone: {live[:5]}",
                      "save the hunt or scheduled task again (it re-pushes the runner)")
+    if parked:
+        return Check("box", "scheduled runners", "WARN",
+                     f"{len(parked)} disabled schedule(s) point at a runner playbook that is gone: {parked[:5]}",
+                     "delete each disabled row (re-enabling it would fire into nothing): "
+                     + ", ".join(parked[:5]))
     return Check("box", "scheduled runners", "PASS", "every hunt and scheduled-task runner playbook exists")
 
 

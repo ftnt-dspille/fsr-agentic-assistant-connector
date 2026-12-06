@@ -17,6 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import doctor  # noqa: E402
+import runner_orphans as ro  # noqa: E402
 import stable_install as si  # noqa: E402
 import verify_workers as vw  # noqa: E402
 
@@ -121,14 +122,6 @@ def test_stable_install_fails_loudly_when_workers_stay_stale(monkeypatch):
 def test_main_calls_ensure_workers_after_installed_state():
     src = (ROOT / "scripts" / "stable_install.py").read_text()
     assert src.index("installed = installed_state(") < src.index("    ensure_workers(client, cname0") < src.index('"status": "installed"')
-
-
-def test_a_scheduler_row_whose_runner_playbook_is_gone_is_flagged():
-    rows = [{"name": "agent-hunt:a", "kwargs": {"wf_iri": "/api/3/workflows/x"}},
-            {"name": "agent-sched:b", "kwargs": {"wf_iri": "/api/3/workflows/y"}},
-            {"name": "other", "kwargs": {"wf_iri": "/api/3/workflows/z"}}]
-    assert doctor._missing_runners(rows, lambda iri: iri.endswith("y")) == ["agent-hunt:a"]
-    assert doctor._missing_runners(rows, lambda iri: True) == []
 
 
 def test_runners_an_install_dropped_are_rebuilt_from_the_stored_definition():
@@ -247,3 +240,59 @@ def test_a_runner_that_vanishes_again_while_the_install_settles_is_rebuilt_again
     monkeypatch.setattr(C, "get", flaky)
     si.ensure_runners(c, "conn")
     assert state["pushes"] >= 1
+
+
+class _SchedBox:
+    """A box with the given scheduler rows; every playbook is present unless `gone` says otherwise."""
+
+    def __init__(self, rows, gone=()):
+        self.rows, self.gone = rows, set(gone)
+
+    def get(self, url, params=None):
+        if url.startswith("/api/wf"):
+            return {"hydra:member": self.rows}
+        if url in self.gone:
+            raise RuntimeError("404 Not Found")
+        return {}
+
+
+_DISABLED_ORPHAN = {"name": "agent-sched:Daily alert review", "enabled": False,
+                    "kwargs": {"wf_iri": "/api/3/workflows/gone"}}
+_ENABLED_ORPHAN = {"name": "agent-hunt:EDR sweep", "enabled": True,
+                   "kwargs": {"wf_iri": "/api/3/workflows/gone"}}
+
+
+def test_a_disabled_orphan_row_warns_and_names_the_row_with_a_delete_hint():
+    chk = doctor._scheduled_runners(_SchedBox([_DISABLED_ORPHAN], gone=["/api/3/workflows/gone"]))
+    assert chk.status == "WARN"
+    assert "agent-sched:Daily alert review" in chk.detail
+    assert "delete" in chk.fix.lower()
+
+
+def test_an_enabled_orphan_row_still_fails():
+    chk = doctor._scheduled_runners(_SchedBox([_ENABLED_ORPHAN], gone=["/api/3/workflows/gone"]))
+    assert chk.status == "FAIL"
+
+
+def test_a_box_whose_runners_all_exist_passes_the_scheduled_runners_check():
+    assert doctor._scheduled_runners(_SchedBox([_DISABLED_ORPHAN, _ENABLED_ORPHAN])).status == "PASS"
+
+
+def test_a_scheduler_row_whose_runner_playbook_is_gone_is_flagged_with_its_enabled_state():
+    rows = [{"name": "agent-hunt:a", "enabled": True, "kwargs": {"wf_iri": "/api/3/workflows/x"}},
+            {"name": "agent-sched:b", "enabled": False, "kwargs": {"wf_iri": "/api/3/workflows/y"}},
+            {"name": "other", "enabled": True, "kwargs": {"wf_iri": "/api/3/workflows/z"}}]
+    gaps = ro.runner_gaps(rows, lambda iri: iri.endswith("y"))
+    assert [(g.name, g.enabled) for g in gaps] == [("agent-hunt:a", True)]
+    assert ro.runner_gaps(rows, lambda iri: True) == []
+
+
+def test_doctor_and_stable_install_share_one_orphan_helper():
+    assert doctor.runner_gaps is ro.runner_gaps and si.runner_gaps is ro.runner_gaps
+    assert doctor.scheduler_rows is ro.scheduler_rows and si.scheduler_rows is ro.scheduler_rows
+
+
+def test_the_install_reports_a_disabled_orphan_row_as_an_orphan_without_failing(monkeypatch, capsys):
+    monkeypatch.setattr(si.time, "sleep", lambda s: None)
+    si.ensure_runners(_SchedBox([_DISABLED_ORPHAN], gone=["/api/3/workflows/gone"]), "conn")
+    assert "orphan    : agent-sched:Daily alert review" in capsys.readouterr().out
