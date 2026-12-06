@@ -74,5 +74,7 @@ def test_wait_for_build_rides_out_a_gateway_502_during_login(monkeypatch):
         return a
 
     monkeypatch.setattr(doctor, "_client", fake_client)
-    monkeypatch.setattr(doctor, "_health", lambda c, cfg: {"build_id": "b1", "pid": 1})
+    # _health has the real contract: (data, Patient)
+    monkeypatch.setattr(doctor, "_health", lambda c, cfg: ({"build_id": "b1", "pid": 1},
+                                                          bp.Patient(value=None, attempts=1, elapsed=0)))
     assert doctor.wait_for_build({}, "b1", timeout=5) == 0
