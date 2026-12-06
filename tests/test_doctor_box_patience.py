@@ -47,3 +47,32 @@ def test_doctor_client_uses_the_policy_call_timeout(monkeypatch):
     monkeypatch.setitem(sys.modules, "pyfsr", NS(FortiSOAR=FakeFortiSOAR))
     doctor._client({"FSR_BASE_URL": "https://box.example.com", "FSR_USERNAME": "u", "FSR_PASSWORD": "p"})
     assert seen["timeout"] == bp.CALL_TIMEOUT_S
+
+
+class _Resp:
+    status_code = 502
+
+
+class _HTTPError(Exception):
+    """A requests HTTPError: the status sits on .response, as pyfsr's login raises it."""
+
+    def __init__(self):
+        super().__init__("Authentication failed (502)")
+        self.response = _Resp()
+
+
+def test_wait_for_build_rides_out_a_gateway_502_during_login(monkeypatch):
+    # After a recycle the box's nginx answers 502 for a while: the login is retried, then the wait
+    # settles on the build. Red without the fix: the first 502 raised out of wait_for_build.
+    monkeypatch.setattr(bp, "BACKOFF_START_S", 0.0)
+    monkeypatch.setattr(bp, "BACKOFF_MAX_S", 0.0)
+    logins = [_HTTPError(), object()]
+    def fake_client(env):
+        a = logins.pop(0) if len(logins) > 1 else logins[0]
+        if isinstance(a, BaseException):
+            raise a
+        return a
+
+    monkeypatch.setattr(doctor, "_client", fake_client)
+    monkeypatch.setattr(doctor, "_health", lambda c, cfg: {"build_id": "b1", "pid": 1})
+    assert doctor.wait_for_build({}, "b1", timeout=5) == 0
