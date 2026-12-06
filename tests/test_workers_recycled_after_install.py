@@ -183,7 +183,7 @@ def test_auto_triage_settings_are_read_before_and_rebuilt_when_the_install_dropp
 
 def test_main_reads_auto_triage_before_the_import_and_restores_it_after_the_runners():
     src = (ROOT / "scripts" / "stable_install.py").read_text()
-    assert src.index("auto_triage_before = read_auto_triage(client)") < src.index("run_import(client, zip_path")
+    assert src.index("auto_triage_before = read_auto_triage(client)") < src.index("run_import(client, zip_path, install_connector")
     assert src.index("    ensure_runners(client, cname0)") < src.index("restore_auto_triage(client, cname0, auto_triage_before)")
 
 
