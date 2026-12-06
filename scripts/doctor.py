@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -47,6 +48,7 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 
 from runner_orphans import RUNNER_PREFIXES, playbook_exists, runner_gaps, scheduler_rows  # noqa: E402
@@ -599,6 +601,7 @@ def check_box(env: dict, use_ssh: bool, ssh_host: str,
     out.extend(_widget_on_box(c))
     out.append(_scheduled_runners(c))
     out.append(_ingestion_schedules(c))
+    out.append(_ingestion_overlap(c))
     out.append(_auto_triage_trigger(c))
     out.extend(_integrations(c))
     out.extend(_source_reads(c))
@@ -698,6 +701,162 @@ def _ingestion_schedules(c) -> Check:
                      f"{len(dead)} enabled ingestion schedule(s) fire a playbook that is inactive or missing: {dead[:5]}",
                      "activate the playbook or point the schedule at a working one")
     return Check("box", "ingestion schedules", "PASS", "every enabled ingestion schedule fires an active playbook")
+
+
+# --- ingestion overlap --------------------------------------------------------
+# A schedule whose runs outlast its interval, or that keeps several runs of one
+# playbook going at once, starves connector ops (live: an hourly FortiGuard
+# ingestion burst up to 9 "Fetch and Create" child runs, each ~10 min, and
+# connector ops took over 4 min each until the schedule moved to every 6h).
+OVERLAP_MAX_CONCURRENT = 3
+_TERMINAL_RUN = {"finished", "failed", "terminated", "skipped", "finished_with_error", "rejected"}
+
+
+def _cron_field(expr, lo: int, hi: int) -> set:
+    """One crontab field ('*', '5', '1-5', '*/6', '0,6,12,18') as the set of values it fires on."""
+    out: set = set()
+    for part in str(expr).split(","):
+        step, stepped = 1, False
+        if "/" in part:
+            part, s = part.split("/", 1)
+            step, stepped = int(s), True
+        if part in ("*", "?", ""):
+            a, b = lo, hi
+        elif "-" in part:
+            a, b = (int(x) for x in part.split("-", 1))
+        else:
+            a = int(part)
+            b = hi if stepped else a
+        out.update(range(a, b + 1, step))
+    return out
+
+
+def _cron_interval_s(cron) -> "float | None":
+    """The tightest gap, in seconds, between a schedule's fire times, read from its crontab dict.
+    None when a date field pins it to certain days or months, or the crontab cannot be read."""
+    if not isinstance(cron, dict):
+        return None
+    if str(cron.get("day_of_month") or "*") not in ("*", "?") or str(cron.get("month_of_year") or "*") not in ("*", "?"):
+        return None
+    try:
+        mins = _cron_field(cron.get("minute", "*"), 0, 59)
+        hrs = _cron_field(cron.get("hour", "*"), 0, 23)
+        dows = {d % 7 for d in _cron_field(cron.get("day_of_week", "*"), 0, 7)}
+    except (TypeError, ValueError):
+        return None
+    if not (mins and hrs and dows):
+        return None
+    fires = sorted(d * 1440 + h * 60 + m for d in range(7) if d in dows for h in hrs for m in mins)
+    gaps = [b - a for a, b in zip(fires, fires[1:])] + [fires[0] + 7 * 1440 - fires[-1]]
+    return float(min(gaps)) * 60
+
+
+def _ts(v) -> "float | None":
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _run_span(run: dict, now: float):
+    """(start, end, active) for one run record; an active run ends at now. None without a start."""
+    start = _ts(run.get("created"))
+    if start is None:
+        return None
+    active = str(run.get("status") or "") not in _TERMINAL_RUN
+    end = now if active else (_ts(run.get("modified")) or now)
+    return start, max(end, start), active
+
+
+def _peak_concurrency(spans: list) -> tuple:
+    """Largest number of spans open at one moment, per playbook key. spans: [(start, end, key)]."""
+    best, best_key = 0, ""
+    for key in {k for _, _, k in spans}:
+        events = []
+        for a, b, k in spans:
+            if k == key:
+                events.append((a, 1))
+                events.append((b, -1))
+        cur = 0
+        for _, d in sorted(events, key=lambda e: (e[0], e[1])):  # ends before starts at a tie
+            cur += d
+            if cur > best:
+                best, best_key = cur, key
+    return best, best_key
+
+
+def _overlap_problems(interval_s, runs: list, children: list, now: float) -> tuple:
+    """(problems, longest_wall_s) for one schedule: runs that outlast its interval, and more than
+    OVERLAP_MAX_CONCURRENT runs of one playbook at once (children included)."""
+    spans, walls = [], []
+    for r in runs:
+        sp = _run_span(r, now)
+        if sp:
+            walls.append(sp[1] - sp[0])
+            spans.append((sp[0], sp[1], str(r.get("template_iri") or r.get("name") or "")))
+    for r in children:
+        sp = _run_span(r, now)
+        if sp:
+            spans.append((sp[0], sp[1], str(r.get("template_iri") or r.get("name") or "")))
+    longest = max(walls) if walls else 0.0
+    problems = []
+    if interval_s and longest > interval_s:
+        problems.append(f"a run takes {longest / 60:.0f} min against a {interval_s / 3600:g} h interval")
+    peak, _ = _peak_concurrency(spans)
+    if peak > OVERLAP_MAX_CONCURRENT:
+        problems.append(f"{peak} runs of one playbook at once (limit {OVERLAP_MAX_CONCURRENT})")
+    return problems, longest
+
+
+def _tail(v) -> str:
+    if isinstance(v, dict):
+        v = v.get("@id") or v.get("id") or ""
+    return str(v or "").rstrip("/").rsplit("/", 1)[-1]
+
+
+def _ingestion_overlap(c) -> Check:
+    """For each enabled ingestion schedule: do its runs (child runs included) outlast its interval,
+    or do more than OVERLAP_MAX_CONCURRENT runs of one playbook run at once? WARN names the schedule
+    and the interval to lengthen it to."""
+    try:
+        resp = c.get("/api/wf/api/scheduled/", params={"format": "json", "offset": 0, "limit": 2147483647})
+        rows = (resp or {}).get("hydra:member") or (resp or {}).get("results") or []
+        targets = [r for r in rows if r.get("enabled") and _wf_iri(r)
+                   and any(w in str(r.get("name") or "").lower() for w in INGEST_NAME_WORDS)
+                   and not str(r.get("name") or "").startswith(RUNNER_PREFIXES)]
+        now = time.time()
+        since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - 2 * 86400))
+        kids_all = (c.get("/api/wf/api/workflows/", params={"format": "json", "limit": 500, "ordering": "-created",
+                                                            "parent_wf__isnull": "False",
+                                                            "created__gte": since}) or {}).get("hydra:member") or []
+        warns, checked = [], []
+        for r in targets:
+            name = str(r.get("name") or "")
+            iri = _wf_iri(r)
+            interval = _cron_interval_s(r.get("crontab"))
+            runs = (c.get("/api/wf/api/workflows/", params={"format": "json", "limit": 50, "ordering": "-created",
+                                                            "template_iri": iri}) or {}).get("hydra:member") or []
+            runs = [x for x in runs if _ts(x.get("created")) and _ts(x.get("created")) >= now - 2 * 86400]
+            ids = {_tail(x.get("@id")) for x in runs} | {str(x.get("pk")) for x in runs if x.get("pk") is not None}
+            kids = [k for k in kids_all if _tail(k.get("parent_wf")) in ids]
+            checked.append(name)
+            problems, longest = _overlap_problems(interval, runs, kids, now)
+            if problems:
+                want_s = max(2 * longest, 2 * (interval or 0))
+                want_h = max(1, math.ceil(want_s / 3600))
+                warns.append(f"{name}: {'; '.join(problems)}; lengthen it to every {want_h} h or more")
+    except Exception as e:  # noqa: BLE001 - not knowing is not a pass
+        return Check("box", "ingestion overlap", "SKIP", f"{type(e).__name__}: {str(e)[:80]}")
+    if warns:
+        return Check("box", "ingestion overlap", "WARN", "; ".join(warns)[:400],
+                     "lengthen the interval of each named schedule (Scheduled tasks or the ingestion wizard)")
+    if not checked:
+        return Check("box", "ingestion overlap", "PASS", "no enabled ingestion schedule to compare")
+    return Check("box", "ingestion overlap", "PASS",
+                 f"{len(checked)} ingestion schedule(s) finish inside their interval, at most "
+                 f"{OVERLAP_MAX_CONCURRENT} runs of one playbook at once")
 
 
 def _required_set(c, alias: str) -> Check:
