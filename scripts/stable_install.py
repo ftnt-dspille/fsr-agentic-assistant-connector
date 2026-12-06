@@ -53,6 +53,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import build_agentic_assistant_pack as pack  # noqa: E402  (the pack builder is the one assembler)
+from runner_orphans import playbook_exists, runner_gaps, scheduler_rows  # noqa: E402
 from pyfsr.api.import_config import connector_flags  # noqa: E402
 from stable_guard import WIDGET_NAMES  # noqa: E402
 
@@ -428,25 +429,15 @@ def ensure_workers(client, connector: str, version: str, tgz: "Path | None") -> 
     _say(f"workers   : every worker is on {version}")
 
 
-# A scheduled hunt or task fires a runner playbook the connector GENERATED. The Import Wizard install
-# does not know those playbooks and has dropped them (live, twice), leaving the scheduler row firing
-# into nothing. Each prefix maps to the connector op that rebuilds the runner from the stored definition.
-RUNNER_REPUSH = (("agent-hunt:", "save_hunt"), ("agent-sched:", "update_scheduled_task"))
+# The Import Wizard install does not know the generated runner playbooks and has dropped them (live,
+# twice). The orphan definition and the repush ops live in the shared runner_orphans helper, which the
+# doctor check uses too.
 
 
 def missing_runner_rows(rows: list[dict], exists) -> list[tuple[str, str, str]]:
-    """(schedule name, op, definition name) for each enabled scheduler row that references a runner
-    playbook which is gone. `exists(iri)` says whether the playbook is on the box."""
-    out = []
-    for r in rows:
-        name = str(r.get("name") or "")
-        iri = (r.get("kwargs") or {}).get("wf_iri")
-        if not iri or not r.get("enabled", True):
-            continue
-        for prefix, op in RUNNER_REPUSH:
-            if name.startswith(prefix) and not exists(iri):
-                out.append((name, op, name[len(prefix):]))
-    return out
+    """(schedule name, op, definition name) for each ENABLED orphan row. A paused schedule fires nothing,
+    so it is not rebuilt; the install reports it as an orphan instead."""
+    return [(g.name, g.op, g.definition) for g in runner_gaps(rows, exists) if g.enabled]
 
 
 def repush_runners(rows: list[dict], exists, run_op) -> dict:
@@ -514,17 +505,10 @@ def ensure_runners(client, connector: str) -> None:
     """After every stable install: re-push the generated runner playbooks the scheduler still names,
     then read the box back (doctor's 'scheduled runners' check) and fail loudly if any is still gone."""
     def get_rows():
-        r = client.get("/api/wf/api/scheduled/", params={"format": "json", "offset": 0, "limit": 2147483647})
-        return (r or {}).get("hydra:member") or (r or {}).get("results") or []
+        return scheduler_rows(client)
 
     def exists(iri: str) -> bool:
-        try:
-            client.get(iri if iri.startswith("/") else "/" + iri)
-            return True
-        except Exception as e:  # noqa: BLE001
-            if "404" in str(e) or "not found" in str(e).lower():
-                return False
-            raise
+        return playbook_exists(client, iri)
 
     def run_op(op: str, params: dict) -> dict:
         res = client.connectors.execute(connector, op, params=params)
@@ -547,6 +531,9 @@ def ensure_runners(client, connector: str) -> None:
             break
     for n in sorted(orphans):
         _say(f"orphan    : {n} points at a missing runner and has no stored definition; disable or delete the row")
+    for g in runner_gaps(get_rows(), exists):
+        if not g.enabled:                 # paused orphans fire nothing: report them, do not fail
+            _say(f"orphan    : {g.name} is disabled and its runner is gone; delete the row")
     if left:
         raise SystemExit("stable: scheduler rows still point at a missing runner playbook: "
                          + ", ".join(f"{n} ({dict(unresolved).get(n, 'not rebuilt')})" for n, _, _ in left))
