@@ -1,6 +1,8 @@
 """scheduling domain of the FSR Agentic Assistant connector (split out of operations.py)."""
 from __future__ import annotations
 
+import re
+
 from connectors.core.connector import ConnectorError
 from .pydantic_models import (
     CreateScheduledTaskParams, GetScheduledTaskParams,
@@ -129,6 +131,7 @@ def _compile_runner_playbook(name: str, intent: str, prompt: str,
         chat_params["read_only"] = True
 
     playbook = {
+        "collection": f"Scheduled Agent Runner -- {name}",
         "playbooks": [
             {
                 "name": f"Scheduled Agent Runner -- {name}",
@@ -324,6 +327,7 @@ def _compile_shift_runner_playbook(name: str, hours: float, agent_config: str,
     import yaml
     fsr_playbooks = _import_fsr_playbooks()
     playbook = {
+        "collection": f"Scheduled Shift Digest -- {name}",
         "playbooks": [
             {
                 "name": f"Scheduled Shift Digest -- {name}",
@@ -514,8 +518,16 @@ def update_scheduled_task(config: dict, params: dict) -> dict:
     if (prompt != cur["prompt"] or intent != cur["intent"]
             or agent_config != cur.get("agent_config")
             or not cur.get("wf_iri") or not _runner_exists(mr, cur["wf_iri"])):
-        compiled = _compile_runner_playbook(name, intent, prompt, agent_config,
-                                           allow_mutating=allow_mutating)
+        if intent == "shift_summary":
+            # A shift digest is a deterministic report, not an agent turn: rebuild
+            # it as one (its window and notify flag live in the stored label).
+            m = re.search(r"last ([0-9.]+)h", prompt or "")
+            compiled = _compile_shift_runner_playbook(
+                name, float(m.group(1)) if m else 8.0, agent_config,
+                "sent to the configured channel" in (prompt or ""))
+        else:
+            compiled = _compile_runner_playbook(name, intent, prompt, agent_config,
+                                               allow_mutating=allow_mutating)
         if not compiled["ok"]:
             return _err("compile_failed", "runner playbook did not compile",
                         errors=compiled["errors"])
