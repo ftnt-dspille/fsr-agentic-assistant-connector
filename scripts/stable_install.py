@@ -467,6 +467,49 @@ def repush_runners(rows: list[dict], exists, run_op) -> dict:
     return {"restored": restored, "unresolved": unresolved}
 
 
+AUTO_TRIAGE_NAME = "Agentic Assistant Auto-Triage -- {module}"
+
+
+def read_auto_triage(client, module: str = "alerts") -> "dict | None":
+    """The box's auto-triage trigger settings (agent config, severities, sources, notify target,
+    enabled), read from the playbook the connector generated, or None when there is none. There is no
+    other copy of these settings, so they are read BEFORE the install and used to rebuild it after."""
+    q = {"logic": "AND", "filters": [{"field": "name", "operator": "eq", "value": AUTO_TRIAGE_NAME.format(module=module)}]}
+    r = client.post("/api/query/workflows?$limit=1", q)
+    r = r if isinstance(r, dict) else r.json()
+    rows = r.get("hydra:member") or []
+    if not rows:
+        return None
+    wf = client.get("/api/3/workflows/" + rows[0]["uuid"] + "?$relationships=true")
+    for st in wf.get("steps") or []:
+        a = st.get("arguments") or {}
+        if a.get("operation") == "auto_triage" or (st.get("name") == "auto_triage"):
+            params = a.get("params") or {}
+            if isinstance(params, str):
+                try:
+                    params = json.loads(params.replace("'", '"'))
+                except ValueError:
+                    params = {}
+            return {"module": module, "agent_config": a.get("config"), "enabled": bool(wf.get("isActive")),
+                    "severities": list(params.get("severities") or []), "sources": list(params.get("sources") or []),
+                    "notify_target": params.get("notify_target") or ""}
+    return None
+
+
+def restore_auto_triage(client, connector: str, saved: "dict | None") -> str:
+    """After the install: put the auto-triage trigger back if it is gone. Returns what happened."""
+    if not saved or not saved.get("agent_config"):
+        return "none to restore"
+    if read_auto_triage(client, saved["module"]) is not None:
+        return "present"
+    res = client.connectors.execute(connector, "set_auto_triage", params={
+        k: saved[k] for k in ("module", "agent_config", "enabled", "severities", "sources", "notify_target")})
+    if not getattr(res, "ok", False) or not (res.data or {}).get("ok"):
+        raise SystemExit(f"stable: the auto-triage trigger was dropped by the install and could not be restored: "
+                         f"{str(getattr(res, 'message', res.data))[:160]}")
+    return "restored"
+
+
 def ensure_runners(client, connector: str) -> None:
     """After every stable install: re-push the generated runner playbooks the scheduler still names,
     then read the box back (doctor's 'scheduled runners' check) and fail loudly if any is still gone."""
@@ -575,6 +618,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"zip": str(zip_path), "framework": fw_ver, "heads": heads, "expect": expect}, indent=2))
         return 0
 
+    auto_triage_before = read_auto_triage(client)
     for name, act in actions.items():
         _say(f"plan      : {name} -> {act}")
     cname0 = expect["connector"]["name"]
@@ -601,6 +645,7 @@ def main(argv: list[str] | None = None) -> int:
     installed = installed_state(client, expect, [])
     ensure_workers(client, cname0, expect["connector"]["version"], conn_tgz)
     ensure_runners(client, cname0)
+    _say("auto-triage: " + restore_auto_triage(client, cname0, auto_triage_before))
     rec.write_text(json.dumps({"status": "installed", "heads": heads, "framework": fw_ver,
                                "installed": installed, "artifacts": planned}, indent=2))
     result = {"skipped": all(a == "skip" for a in actions.values()), "installed": installed,
