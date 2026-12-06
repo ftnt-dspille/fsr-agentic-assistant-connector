@@ -150,11 +150,18 @@ class LiveFSR:
         return cls(config=config, version=version, client=client)
 
     def execute(self, op: str, params: dict | None = None,
-                *, timeout: int = 180) -> ExecResult:
+                *, timeout: float | None = None) -> ExecResult:
+        # `timeout` is honoured per call. pyfsr's connectors.execute takes no timeout of its
+        # own and reads the client-wide one at request time, so it is set for this call and
+        # put back after. (It used to be accepted and dropped: a timeout=30 reached the client's
+        # 30 s default, which is how a healthy box failed the worker verify.)
         # config_name lets pyfsr resolve the named config's UUID (falling back to
         # the connector's default config if the name isn't found) -- so a missing
         # FSR_BUILDER_CONFIG_NAME still dispatches against the active backend.
         t0 = time.time()
+        prev = getattr(self.client, "timeout", None)
+        if timeout is not None and prev is not None:
+            self.client.timeout = timeout
         try:
             res = self.client.connectors.execute(
                 CONNECTOR, op, version=self.version or None,
@@ -189,6 +196,9 @@ class LiveFSR:
                 "code": f"execute_http_{code}", "message": str(msg)[:500]}
             return ExecResult(op=op, status=code, ok=False, data=data,
                               raw=body, elapsed=elapsed, error=err)
+        finally:
+            if timeout is not None and prev is not None:
+                self.client.timeout = prev
 
     # ----- helpers -------------------------------------------------------
 

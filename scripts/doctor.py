@@ -52,6 +52,7 @@ from datetime import datetime
 from pathlib import Path
 
 from runner_orphans import RUNNER_PREFIXES, playbook_exists, runner_gaps, scheduler_rows  # noqa: E402
+import box_patience  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PKG = ROOT / "connector-fsr-agentic-assistant"
@@ -499,16 +500,21 @@ def _client(env: dict):
                      password=env.get("FSR_PASSWORD"),
                      port=int(port) if port else None,
                      verify_ssl=str(env.get("FSR_VERIFY_SSL", "false")).lower() == "true",
-                     suppress_insecure_warnings=True, timeout=60)
+                     suppress_insecure_warnings=True, timeout=box_patience.CALL_TIMEOUT_S)
 
 
-def _health(c, config: str | None) -> dict:
-    r = c.connectors.execute("connector-fsr-agentic-assistant", "health_check",
-                             config=config, params={})
+def _health(c, config: str | None) -> tuple[dict, "box_patience.Patient"]:
+    """One health_check, patient (shared policy): a gateway 504 or a slow answer is retried.
+    Returns the data and the Patient, whose .slow marks a healthy-but-slow box (a WARN)."""
+    p = box_patience.retry_until(
+        lambda: c.connectors.execute("connector-fsr-agentic-assistant", "health_check",
+                                     config=config, params={}),
+        what="health_check")
+    r = p.value
     data = getattr(r, "data", None)
     if data is None and isinstance(r, dict):
         data = r.get("data")
-    return data if isinstance(data, dict) else {}
+    return (data if isinstance(data, dict) else {}), p
 
 
 def check_box(env: dict, use_ssh: bool, ssh_host: str,
@@ -525,14 +531,22 @@ def check_box(env: dict, use_ssh: bool, ssh_host: str,
     # Sample the worker set: every worker must run the same build.
     healths: list[dict] = []
     errors: list[str] = []
+    slow: list[str] = []
     with ThreadPoolExecutor(HEALTH_PROBES) as ex:
         futs = [ex.submit(_health, c, config) for _ in range(HEALTH_PROBES)]
         for f in as_completed(futs):
             try:
-                healths.append(f.result())
+                data, patient = f.result()
+                healths.append(data)
+                if patient.slow:
+                    slow.append(patient.warn_detail())
             except Exception as e:  # noqa: BLE001
                 errors.append(str(e)[:100])
     healths = [h for h in healths if h]
+    if slow:
+        out.append(Check("box", "box response time", "WARN",
+                         f"{len(slow)} of {HEALTH_PROBES} health probe(s) were slow but healthy: {slow[0]}",
+                         "the box answers slowly under load; not a failure"))
     if not healths:
         return out + [Check("box", "connector health", "FAIL",
                             f"health_check failed: {errors[:1]}",

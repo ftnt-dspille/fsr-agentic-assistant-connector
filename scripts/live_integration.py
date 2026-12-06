@@ -41,6 +41,8 @@ import re
 import sys
 import time
 
+import box_patience
+from drive import DriveError, detached_turn
 from fsr_live import LiveFSR, PURE_LOGIC_YAML, LINEAR_YAML
 from harness_caps import harness_caps, requires, skip_reason  # noqa: E402
 from fsr_playbooks.harness.frames import (
@@ -55,6 +57,9 @@ from fsr_playbooks.harness.frames import (
 from fsr_playbooks.llm.tools import _tier_for_run_op
 
 PASS, FAIL, SKIP, BLOCKED = "PASS", "FAIL", "SKIP", "BLOCKED"
+# WARN: the box answered correctly but only after retries or slowly. It is healthy, so it is not a
+# failure; the report says so, and the live sanity counts it as passed-with-a-note.
+WARN = "WARN"
 
 # Which upstream check leaves each dependent without an input. Used only for
 # the report line, so a BLOCKED row names its cause instead of the reader
@@ -100,14 +105,21 @@ def _session(name: str) -> str:
 # ---- deterministic paths --------------------------------------------------
 
 def chk_health(fsr) -> Result:
-    r = fsr.execute("health_check")
+    # Patient: the shared box policy retries a gateway 504 or a slow answer until its deadline.
+    p = box_patience.retry_until(
+        lambda: fsr.execute("health_check", timeout=box_patience.CALL_TIMEOUT_S),
+        what="health_check")
+    r = p.value
     d = r.data
     if not d.get("ok"):
         return Result(FAIL, f"ok={d.get('ok')} raw={r.raw}", d)
     if not d.get("anthropic_reachable") or not d.get("reference_db_present"):
         return Result(FAIL, f"sub-flags: {d}", d)
-    return Result(PASS, f"db={d.get('reference_db_present')} "
-                        f"anthropic={d.get('anthropic_reachable')}", d)
+    detail = (f"db={d.get('reference_db_present')} "
+              f"anthropic={d.get('anthropic_reachable')}")
+    if p.slow:
+        return Result(WARN, f"{detail}; {p.warn_detail()}", d)
+    return Result(PASS, detail, d)
 
 
 def chk_compile(fsr) -> Result:
@@ -1400,17 +1412,22 @@ def chk_sanity_record_lookup(fsr) -> Result:
         return Result(SKIP, "box: no alert with a usable name to look up")
     uuid = str(rec.get("@id") or rec.get("uuid") or "").rsplit("/", 1)[-1]
     name = rec.get("name")
-    r = fsr.execute("chat_turn", {
-        "session_id": _session("sanity"), "intent": "triage",
-        "messages": [{"role": "user", "content":
-                      f"Look up the alert record /api/3/alerts/{uuid} with your tools "
-                      "and tell me its exact name, quoted. One sentence."}]},
-        timeout=240)
-    d = r.data or {}
+    # Detached, as the widget sends it: the turn is acknowledged, then chat_poll runs to done.
+    # A synchronous chat_turn holds one HTTP request open for the whole turn, and the box's
+    # gateway (nginx) answers 504 past its limit, so the sanity was failing a healthy agent.
+    try:
+        turn, transcript, stop = detached_turn(
+            fsr, session_id=_session("sanity"), intent="triage",
+            messages=[{"role": "user", "content":
+                       f"Look up the alert record /api/3/alerts/{uuid} with your tools "
+                       "and tell me its exact name, quoted. One sentence."}],
+            timeout=box_patience.DEADLINE_S)
+    except DriveError as e:
+        return Result(FAIL, f"turn did not answer: {e}", {})
+    d = {"transcript": transcript or [], "stop_reason": stop}
     calls = [c.name for c in tool_calls(d)]
     if not calls:
-        return Result(FAIL, f"no tool call (stop_reason={d.get('stop_reason')}, "
-                            f"error={r.error})", d)
+        return Result(FAIL, f"no tool call (stop_reason={d.get('stop_reason')})", d)
     ran = _mutating_run_ops(d)
     if ran:
         return Result(FAIL, f"a read-only lookup dispatched a gated op: {ran}", d)
@@ -1419,7 +1436,7 @@ def chk_sanity_record_lookup(fsr) -> Result:
         return Result(FAIL, f"answer does not quote the record name {name!r} "
                             f"(tools={calls}; answer={text[:160]!r})", d)
     return Result(PASS, f"tools={calls} answer quotes the record name "
-                        f"in {r.elapsed:.0f}s", d)
+                        f"(detached turn, turn {turn})", d)
 
 
 SANITY_CHECKS = [
@@ -1495,7 +1512,7 @@ def main(argv=None) -> int:
         except Exception as e:  # noqa: BLE001
             res = Result(FAIL, f"{type(e).__name__}: {e}")
         results.append((name, res))
-        mark = {PASS: "✓", FAIL: "✗", SKIP: "-", BLOCKED: "⊘"}[res.status]
+        mark = {PASS: "✓", FAIL: "✗", SKIP: "-", BLOCKED: "⊘", WARN: "!"}[res.status]
         detail = res.detail
         if res.status == BLOCKED and name in BLOCKED_BY:
             detail = f"{detail} (upstream: {BLOCKED_BY[name]})"
@@ -1508,9 +1525,10 @@ def main(argv=None) -> int:
     n_fail = sum(1 for _, r in results if r.status == FAIL)
     n_pass = sum(1 for _, r in results if r.status == PASS)
     n_skip = sum(1 for _, r in results if r.status == SKIP)
+    n_warn = sum(1 for _, r in results if r.status == WARN)
     blocked = [n for n, r in results if r.status == BLOCKED]
     print(f"\n{n_pass} passed, {n_fail} failed, {n_skip} skipped, "
-          f"{len(blocked)} BLOCKED (unmeasured)")
+          f"{len(blocked)} BLOCKED (unmeasured)" + (f", {n_warn} slow but healthy (WARN)" if n_warn else ""))
     if blocked:
         # Spell it out: a blocked check proved nothing, and the reader should
         # not bank the tier as "everything measurable was measured".
