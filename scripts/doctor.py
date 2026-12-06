@@ -1216,7 +1216,7 @@ def wait_for_build(env: dict, want: str, timeout: float = box_patience.DEADLINE_
             got = []
             for f in [ex.submit(_health, c, config) for _ in range(HEALTH_PROBES)]:
                 try:
-                    got.append(f.result())
+                    got.append(f.result()[0])  # _health -> (data, Patient)
                 except Exception:  # noqa: BLE001 - a worker still booting
                     got.append({})
         builds = {g.get("build_id") for g in got}
