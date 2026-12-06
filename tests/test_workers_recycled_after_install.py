@@ -212,3 +212,38 @@ def test_an_orphan_row_is_reported_but_does_not_fail_the_install(monkeypatch):
                 return {"hydra:member": rows}
             raise RuntimeError("404 Not Found")
     si.ensure_runners(C(), "conn")
+
+
+def test_a_runner_that_vanishes_again_while_the_install_settles_is_rebuilt_again(monkeypatch):
+    monkeypatch.setattr(si.time, "sleep", lambda s: None)
+    rows = [{"name": "agent-hunt:sweep", "enabled": True, "kwargs": {"wf_iri": "/api/3/workflows/h"}}]
+    state = {"present": True, "pushes": 0}
+
+    class C:
+        connectors = None
+
+        def get(self, url, params=None):
+            if url.startswith("/api/wf"):
+                return {"hydra:member": rows}
+            if not state["present"]:
+                raise RuntimeError("404 Not Found")
+            return {}
+
+    def execute(connector, op, params=None):
+        state["pushes"] += 1
+        state["present"] = True
+        return NS(ok=True, data={"ok": True})
+    c = C()
+    c.connectors = NS(execute=execute)
+    seen = {"n": 0}
+    real_get = C.get
+
+    def flaky(self, url, params=None):
+        # present at the first look, gone at the second and third, back once rebuilt
+        if not url.startswith("/api/wf"):
+            seen["n"] += 1
+            state["present"] = state["present"] and seen["n"] != 2
+        return real_get(self, url, params)
+    monkeypatch.setattr(C, "get", flaky)
+    si.ensure_runners(c, "conn")
+    assert state["pushes"] >= 1

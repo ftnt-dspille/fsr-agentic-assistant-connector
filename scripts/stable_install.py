@@ -529,23 +529,27 @@ def ensure_runners(client, connector: str) -> None:
     def run_op(op: str, params: dict) -> dict:
         res = client.connectors.execute(connector, op, params=params)
         return res.data if isinstance(getattr(res, "data", None), dict) else {"ok": bool(getattr(res, "ok", False))}
-    got = repush_runners(get_rows(), exists, run_op)
-    for n in got["restored"]:
-        _say(f"runner    : re-pushed the runner for {n}")
-    # A rebuilt runner can take a moment to show; an orphan (a scheduler row with no stored definition)
-    # cannot be rebuilt at all, so it is reported, not failed on: the install did nothing to it.
-    orphans = {n for n, why in got["unresolved"] if "not_found" in why}
-    left = []
-    for _ in range(6):
+    # Rounds: a runner can vanish again while the install is still settling (live: a hunt runner that
+    # existed at the first look was gone seconds later), so rebuild, wait, re-read, and go round again.
+    restored: list[str] = []
+    unresolved: list[tuple[str, str]] = []
+    left: list = []
+    for _ in range(4):
+        got = repush_runners(get_rows(), exists, run_op)
+        restored += got["restored"]
+        unresolved = got["unresolved"] or unresolved
+        for n in got["restored"]:
+            _say(f"runner    : re-pushed the runner for {n}")
+        orphans = {n for n, why in unresolved if "not_found" in why}
+        time.sleep(10)
         left = [r for r in missing_runner_rows(get_rows(), exists) if r[0] not in orphans]
         if not left:
             break
-        time.sleep(5)
     for n in sorted(orphans):
         _say(f"orphan    : {n} points at a missing runner and has no stored definition; disable or delete the row")
     if left:
         raise SystemExit("stable: scheduler rows still point at a missing runner playbook: "
-                         + ", ".join(f"{n} ({dict(got['unresolved']).get(n, 'not rebuilt')})" for n, _, _ in left))
+                         + ", ".join(f"{n} ({dict(unresolved).get(n, 'not rebuilt')})" for n, _, _ in left))
     _say("runners   : every enabled hunt and scheduled-task runner playbook exists")
 
 
