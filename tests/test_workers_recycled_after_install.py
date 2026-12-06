@@ -197,3 +197,18 @@ def test_doctor_names_a_box_with_no_auto_triage_trigger():
     assert doctor._auto_triage_trigger(C([])).status == "WARN"
     assert doctor._auto_triage_trigger(C([{"isActive": False}])).status == "WARN"
     assert doctor._auto_triage_trigger(C([{"isActive": True}])).status == "PASS"
+
+
+def test_an_orphan_row_is_reported_but_does_not_fail_the_install(monkeypatch):
+    monkeypatch.setattr(si.time, "sleep", lambda s: None)
+    rows = [{"name": "agent-sched:Daily review", "enabled": True, "kwargs": {"wf_iri": "/api/3/workflows/gone"}}]
+
+    class C:
+        connectors = NS(execute=lambda *a, **k: NS(ok=True, data={"ok": False, "error": {"code": "not_found",
+                                                                 "message": "no scheduled task named x"}}))
+
+        def get(self, url, params=None):
+            if url.startswith("/api/wf"):
+                return {"hydra:member": rows}
+            raise RuntimeError("404 Not Found")
+    si.ensure_runners(C(), "conn")
