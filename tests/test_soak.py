@@ -204,3 +204,20 @@ def test_raise_siem_severity_sets_each_found_incident_high():
         assert not S.raise_siem_severity(_siem(token="NDL-2"), load_scenario=lambda n: sc, client=C, config="cfg")
     finally:
         PS.find = orig
+
+
+def test_a_stalled_schedule_is_a_soak_gap(monkeypatch):
+    """A schedule whose runs keep failing looks alive to ingestion_gaps; the soak must refuse to plant."""
+    import doctor
+    monkeypatch.setattr(doctor, "_schedule_freshness", lambda c: doctor.Check(
+        "box", "schedule freshness", "FAIL", "Ingestion_fortinet-fortisiemv2_ingest: last finished run 27 h ago"))
+    gaps = S._stalled_gaps(object())
+    assert len(gaps) == 1 and "27 h ago" in gaps[0]["why"], gaps
+
+
+def test_an_unreadable_schedule_list_is_a_soak_gap_not_a_pass(monkeypatch):
+    import doctor
+    monkeypatch.setattr(doctor, "_schedule_freshness", lambda c: doctor.Check(
+        "box", "schedule freshness", "SKIP", "APIError: 502 Bad Gateway"))
+    gaps = S._stalled_gaps(object())
+    assert len(gaps) == 1 and "could not check" in gaps[0]["why"], gaps

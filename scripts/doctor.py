@@ -616,6 +616,7 @@ def check_box(env: dict, use_ssh: bool, ssh_host: str,
     out.append(_scheduled_runners(c))
     out.append(_ingestion_schedules(c))
     out.append(_ingestion_overlap(c))
+    out.append(_schedule_freshness(c))
     out.append(_auto_triage_trigger(c))
     out.extend(_integrations(c))
     out.extend(_source_reads(c))
@@ -871,6 +872,70 @@ def _ingestion_overlap(c) -> Check:
     return Check("box", "ingestion overlap", "PASS",
                  f"{len(checked)} ingestion schedule(s) finish inside their interval, at most "
                  f"{OVERLAP_MAX_CONCURRENT} runs of one playbook at once")
+
+
+# --- schedule freshness -------------------------------------------------------
+# A schedule keeps firing while every run it makes fails, and its scheduler row looks alive (last_run_at
+# moves on every fire). Live, 12-06: the FortiSIEM ingestion ran hourly from 13:00, each run failed on the
+# same window and its watermark froze at 12:00 (no alert was created for anything planted after it); the
+# EDR hunt failed on a loaded integration service. Nothing errored at the scheduler. So this reads the newest
+# FINISHED run of each of our schedules against the schedule's own cron, and names the newest failure's text.
+FRESH_GRACE_S = 1800
+FRESH_NAME_WORDS = INGEST_NAME_WORDS + tuple(p.rstrip(":") for p in RUNNER_PREFIXES)
+
+
+def _run_ts(run: dict) -> "float | None":
+    return _ts(run.get("modified")) or _ts(run.get("created"))
+
+
+def _schedule_freshness(c) -> Check:
+    """Each enabled ingestion or hunt schedule: the newest FINISHED run must be within twice its cron gap
+    plus a grace. Names the schedule, its last finished run's age and the newest failure's text."""
+    try:
+        resp = c.get("/api/wf/api/scheduled/", params={"format": "json", "offset": 0, "limit": 2147483647})
+        rows = (resp or {}).get("hydra:member") or (resp or {}).get("results") or []
+        now = time.time()
+        stale, checked = [], []
+        for r in rows:
+            name = str(r.get("name") or "")
+            iri = _wf_iri(r)
+            interval = _cron_interval_s(r.get("crontab"))
+            if not (r.get("enabled") and iri and interval
+                    and any(w in name.lower() for w in FRESH_NAME_WORDS)):
+                continue
+            limit = 2 * interval + FRESH_GRACE_S
+            # parent runs only: the archive answers 500 to an unfiltered ordered page (live, 12-07)
+            runs = (c.get("/api/wf/api/historical-workflows/", params={
+                "format": "json", "ordering": "-modified", "limit": 25, "template_iri": iri,
+                "parent_wf__isnull": "True"}) or {}).get("hydra:member") or []
+            runs += (c.get("/api/wf/api/workflows/", params={
+                "format": "json", "ordering": "-modified", "limit": 25, "template_iri": iri}) or {}).get("hydra:member") or []
+            checked.append(name)
+            finished = [x for x in runs if str(x.get("status") or "") == "finished" and _run_ts(x)]
+            last = max((_run_ts(x) for x in finished), default=None)
+            if last is not None and now - last <= limit:
+                continue
+            if last is None and (_ts(r.get("date_changed")) or now) > now - limit:
+                continue                          # a schedule created inside its own window has not had a run yet
+            failed = sorted((x for x in runs if str(x.get("status") or "") == "failed"),
+                            key=lambda x: _run_ts(x) or 0, reverse=True)
+            why = "no finished run on record" if last is None else \
+                f"last finished run {(now - last) / 3600:.1f} h ago"
+            err = str((failed[0].get("result") or "")) if failed else ""
+            err = " ".join(err.split())[:160]
+            stale.append(f"{name}: {why} against a {interval / 3600:g} h schedule"
+                         + (f"; newest failure: {err}" if err else ""))
+    except Exception as e:  # noqa: BLE001 - not knowing is not a pass
+        return Check("box", "schedule freshness", "SKIP", f"{type(e).__name__}: {str(e)[:80]}")
+    if stale:
+        return Check("box", "schedule freshness", "FAIL",
+                     f"{len(stale)} schedule(s) have not finished a run inside their cron: " + " | ".join(stale[:4]),
+                     "open the named schedule's newest failed run; an ingestion whose window keeps failing "
+                     "freezes its watermark (nothing downstream arrives), so fix the failure, do not wait for it")
+    if not checked:
+        return Check("box", "schedule freshness", "PASS", "no enabled ingestion or hunt schedule to compare")
+    return Check("box", "schedule freshness", "PASS",
+                 f"{len(checked)} ingestion or hunt schedule(s) finished a run inside their cron")
 
 
 def _required_set(c, alias: str) -> Check:

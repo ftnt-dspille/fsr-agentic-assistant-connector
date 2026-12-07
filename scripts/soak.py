@@ -448,10 +448,24 @@ def cmd_tick(a) -> int:
         return 0
 
 
+def _stalled_gaps(c) -> list[dict]:
+    """Ingestion or hunt schedules whose newest finished run is older than their cron allows (doctor's
+    schedule-freshness check). A schedule that keeps firing into failing runs looks alive to
+    `ingestion_gaps`, so the soak reported zero gaps while FortiSIEM ingestion was frozen (12-06).
+    A check that cannot read the schedules is a gap too: not knowing is not a pass."""
+    import doctor
+    chk = doctor._schedule_freshness(c)
+    if chk.status == "FAIL":
+        return [{"source": "schedule", "why": chk.detail}]
+    if chk.status == "SKIP":
+        return [{"source": "schedule", "why": f"could not check schedule freshness: {chk.detail}"}]
+    return []
+
+
 def cmd_preflight(a) -> int:
     state = load(a.state)
     c = _client(state["watch_env"])
-    gaps = ingestion_gaps(_schedules(c), _wf_active_fn(c))
+    gaps = ingestion_gaps(_schedules(c), _wf_active_fn(c)) + _stalled_gaps(c)
     for g in gaps:
         print(f"GAP {g['source']}: {g['why']}")
     print("preflight: " + ("ingestion paths alive for every source" if not gaps else f"{len(gaps)} source(s) cannot reach the box as alerts"))
@@ -476,7 +490,7 @@ def cmd_report(a) -> int:
     daily = dc.daily_counts(op, start, end)
     fails = failed_triage(audit, start)
     miss = misses(state["events"], located)
-    gaps = ingestion_gaps(_schedules(c), _wf_active_fn(c))
+    gaps = ingestion_gaps(_schedules(c), _wf_active_fn(c)) + _stalled_gaps(c)
     summary = summarize(state, located)
     outdir = Path(a.state).with_suffix("")
     outdir.mkdir(parents=True, exist_ok=True)
