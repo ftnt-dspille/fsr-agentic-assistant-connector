@@ -4,18 +4,24 @@ planted token produced a case.
 No box, no model. Each test pins one rule the soak depends on: the volume and
 the source mix come from the measured weekly count, every event has its own
 token, an interrupted job never double-plants or loses an event, a token with no
-case is a miss, and a source whose ingestion cannot reach the box is named.
+case is a miss, and a source whose ingestion cannot reach the box is named, a hunt run with no summary
+does not crash the report, a box read is retried under the shared patience policy, and each
+triaged needle or noise case is scored against its planted role.
 """
 from __future__ import annotations
 
+import json
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 
+import box_patience as BP  # noqa: E402
 import soak as S  # noqa: E402
 
 START = 1_800_000_000.0
@@ -204,3 +210,127 @@ def test_raise_siem_severity_sets_each_found_incident_high():
         assert not S.raise_siem_severity(_siem(token="NDL-2"), load_scenario=lambda n: sc, client=C, config="cfg")
     finally:
         PS.find = orig
+
+
+# ------------------------------------------- report: null summary, patience, verdicts --
+def _report_world(tmp_path, monkeypatch, hunts):
+    """A saved soak state and a fake box for cmd_report; the hunt list is what each test varies."""
+    state = {"started": time.time() - 3600, "hours": 1, "week_triaged": 0, "days_measured": 7,
+             "plant_env": "p", "watch_env": "w", "events": [], "configs": {}}
+    path = tmp_path / "soak.json"
+    S.save(state, path)
+    ops = {"list_hunts": {"hunts": hunts},
+           "export_audit": {"json": "{}", "counts": {}},
+           "shift_summary": {"ok": True, "handled": {"triaged": 2, "handled": 1, "sent_to_you": 1},
+                             "hunts": {"runs": 1}}}
+    monkeypatch.setattr(S, "_client", lambda env: object())
+    monkeypatch.setattr(S, "_op", lambda c, config=None: lambda name, params: ops[name])
+    # Every source has a live ingestion path, so the only thing that can fail the report is the test subject.
+    schedules = [{"name": f"Ingestion_{k}", "enabled": True, "kwargs": {"wf_iri": "/wf/live"}}
+                 for k in ("fortisiem", "fortiedr", "servicenow")]
+    monkeypatch.setattr(S, "_schedules", lambda c: schedules)
+    monkeypatch.setattr(S, "_wf_active_fn", lambda c: (lambda iri: True))
+    return path
+
+
+def test_report_survives_a_hunt_run_with_no_summary(tmp_path, monkeypatch, capsys):
+    # A hunt run with a null summary used to crash the report (join over None).
+    path = _report_world(tmp_path, monkeypatch, hunts=[{"runs": [{"summary": None}, {"summary": "found 2"}]}])
+    assert S.cmd_report(SimpleNamespace(state=str(path), json=True)) == 0
+    assert json.loads(capsys.readouterr().out)["verdicts"] == {}
+
+
+def test_export_audit_runs_under_its_own_timeout_and_the_client_gets_its_timeout_back():
+    seen = []
+
+    class Client:
+        timeout = 90
+
+        class connectors:
+            @staticmethod
+            def execute(conn, name, config=None, params=None):
+                seen.append((name, Client.timeout))
+                return SimpleNamespace(data={})
+
+    op = S._op(Client)
+    op("export_audit", {})
+    op("shift_summary", {})
+    assert seen == [("export_audit", BP.timeout_for("export_audit")), ("shift_summary", BP.timeout_for("shift_summary"))]
+    assert seen[0][1] == 180 and seen[1][1] == 90
+    assert Client.timeout == 90
+
+
+def test_a_gateway_error_on_a_box_read_is_retried_and_reported_slow():
+    calls, slept, slow = [], [], []
+
+    class GatewayError(Exception):
+        status_code = 503
+
+    def op(name, params):
+        calls.append(name)
+        if len(calls) == 1:
+            raise GatewayError("bad gateway")
+        return {"ok": True}
+
+    assert S._patient(op, slow, sleep=slept.append)("shift_summary", {}) == {"ok": True}
+    assert len(calls) == 2 and slept == [BP.BACKOFF_START_S]
+    assert "slow but healthy" in slow[0]
+
+
+def test_a_non_transient_box_error_is_not_retried():
+    def op(name, params):
+        raise ValueError("bad params")
+
+    with pytest.raises(ValueError):
+        S._patient(op, [], sleep=lambda s: pytest.fail("retried a non-transient error"))("list_hunts", {})
+
+
+def _triaged(i, role, src="siem", via="alert", triaged=True):
+    ev = {"id": f"e{i}", "source": src, "role": role, "status": "planted"}
+    return ev, {"case": f"u{i}", "via": via, "triaged": triaged}
+
+
+def test_verdicts_score_needle_and_noise_against_their_planted_role():
+    pairs = [_triaged(1, "needle"), _triaged(2, "needle"), _triaged(3, "noise"), _triaged(4, "noise"),
+             _triaged(5, "needle"), _triaged(6, "noise"), _triaged(7, "noise"), _triaged(8, "needle")]
+    disp = {"u1": "true_positive", "u2": "suspicious", "u3": "benign", "u4": "false_positive",
+            "u5": "benign", "u6": None, "u7": "true_positive", "u8": "needs_more_info"}
+    events = [e for e, _ in pairs]
+    located = {e["id"]: loc for e, loc in pairs}
+    got = S.score_verdicts(events, located, lambda uid: disp[uid])["siem"]
+    assert (got["scored"], got["correct"], got["wrong"], got["no_verdict"]) == (8, 4, 3, 1)
+    assert got["accuracy"] == 0.5
+    assert {w["id"] for w in got["wrong_cases"]} == {"e5", "e7", "e8"}
+
+
+def test_only_triaged_alert_cases_are_scored():
+    edr = {"id": "x", "source": "edr", "role": "needle", "status": "planted"}
+    untriaged = {"id": "y", "source": "siem", "role": "noise", "status": "planted"}
+    missed = {"id": "z", "source": "snow", "role": "needle", "status": "planted"}
+    located = {"x": {"case": "hunt", "via": "hunt", "triaged": True},
+               "y": {"case": "u9", "via": "alert", "triaged": False},
+               "z": {"case": None, "via": None, "triaged": False}}
+    asked = []
+    got = S.score_verdicts([edr, untriaged, missed], located, lambda uid: asked.append(uid))
+    assert got["edr"]["scored"] == 0 and got["edr"]["not_scored"] == 1
+    assert got["siem"]["scored"] == 0 and got["siem"]["not_scored"] == 1
+    assert got["snow"]["scored"] == 0 and got["snow"]["not_scored"] == 1
+    assert asked == []
+
+
+def test_verdict_of_reads_the_last_verdict_card_of_the_auto_session():
+    seen = []
+
+    def op(name, params):
+        seen.append((name, params))
+        return {"turns": [{"transcript": [{"type": "text", "text": "looking"},
+                                          {"type": "verdict_card", "disposition": "benign"}]},
+                          {"transcript": [{"type": "verdict_card", "disposition": "true_positive"}]}]}
+
+    assert S.verdict_of(op, "u9") == "true_positive"
+    assert seen == [("chat_history", {"session_id": "auto:alerts:u9"})]
+
+
+def test_verdict_of_is_none_when_no_verdict_card_was_stored():
+    assert S.verdict_of(lambda n, p: {"turns": [{"transcript": [{"type": "text", "text": "x"}]}]}, "u9") is None
+    assert S.verdict_of(lambda n, p: {"turns": []}, "u9") is None
