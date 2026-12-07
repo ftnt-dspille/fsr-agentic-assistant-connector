@@ -371,7 +371,8 @@ def render_table(rows: list[dict]) -> str:
 # ----------------------------------------------------------------------- CLI --
 def _client(env: str):
     from pyfsr import FortiSOAR
-    return FortiSOAR.from_env_file(env)
+    # Report walks the whole soak window (audit export, per-hour counts): pyfsr's 30 s default read timeout is too short.
+    return FortiSOAR.from_env_file(env, timeout=150)
 
 
 def _op(client: Any, config: Optional[str] = None):
@@ -466,7 +467,7 @@ def cmd_report(a) -> int:
     start = state["started"]
     end = min(now, start + state["hours"] * 3600 + 3600)
     hunts = op("list_hunts", {}).get("hunts", [])
-    hunt_text = " ".join(r.get("summary", "") for h in hunts for r in h.get("runs", []))
+    hunt_text = " ".join(r.get("summary") or "" for h in hunts for r in h.get("runs", []))
     audit_res = op("export_audit", {"hours": (end - start) / 3600.0 + 1, "until": end, "format": "json"})
     audit = json.loads(audit_res.get("json") or "{}")
     autos = {s["session_id"] for s in audit.get("sessions", [])}
