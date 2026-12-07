@@ -680,6 +680,14 @@ def auto_triage(config: dict, params: dict) -> dict:
     except Exception as e:  # noqa: BLE001
         return _err("record_unreadable", str(e), record=iri)
 
+    # The update trigger (see _compile_auto_triage_playbook) also fires on
+    # every edit of a record. A source re-seeing an event upserts its existing
+    # alert (FortiEDR keeps one event for every re-detection), and that update
+    # is the only signal a new detection gives; a person editing an analyst's
+    # own alert must not start a triage, so only source-fed records count.
+    if params.get("trigger") == "update" and not record.get("sourceId"):
+        return {"ok": True, "skipped": "not_reseen", "record": iri}
+
     severities = params.get("severities")
     if severities is None:
         severities = list(_AUTO_TRIAGE_DEFAULT_SEVERITIES)
@@ -759,29 +767,42 @@ def auto_triage(config: dict, params: dict) -> dict:
 
 def _compile_auto_triage_playbook(module: str, agent_config: str,
                                   severities: list, sources: list,
-                                  enabled: bool, notify_target: str = "") -> dict:
-    """Compile the on-create playbook: a create trigger on `module` and one
-    Connectors step calling auto_triage on the new record. Returns
-    {ok, workflow_json?, errors}."""
+                                  enabled: bool, notify_target: str = "",
+                                  on_update: bool = False) -> dict:
+    """Compile an auto-triage playbook: a trigger on `module` and one Connectors
+    step calling auto_triage on the record. The create form (default) fires on
+    each new record. The update form (`on_update`) fires when a record is
+    edited, which is how a source's upsert of an existing alert reaches triage:
+    auto_triage skips records no source feeds, and claims each session once.
+    Returns {ok, workflow_json?, errors}."""
     import yaml
     fsr_playbooks = _import_fsr_playbooks()
+    if on_update:
+        trigger = {"name": "On Update", "type": "start_on_update",
+                   "module": module, "next": "auto_triage"}
+        label = f"Agentic Assistant Auto-Triage (re-seen) -- {module}"
+    else:
+        trigger = {"name": "On Create", "type": "start_on_create",
+                   "module": module, "next": "auto_triage"}
+        label = f"Agentic Assistant Auto-Triage -- {module}"
+    params = {"record": "{{ vars.input.records[0]['@id'] }}",
+              "severities": list(severities),
+              "sources": list(sources),
+              "notify_target": notify_target}
+    if on_update:
+        params["trigger"] = "update"
     # Its own collection: a push replaces the whole collection it names, so the
     # shared default one let every runner save delete this trigger.
     playbook = {
-        "collection": f"Agentic Assistant Auto-Triage -- {module}",
+        "collection": label,
         "playbooks": [{
-            "name": f"Agentic Assistant Auto-Triage -- {module}",
+            "name": label,
             "is_active": bool(enabled),
             "steps": [
-                {"name": "On Create", "type": "start_on_create",
-                 "module": module, "next": "auto_triage"},
+                trigger,
                 {"name": "auto_triage", "type": "Connectors",
                  "connector": _connector_name(), "operation": "auto_triage",
-                 "config": agent_config,
-                 "params": {"record": "{{ vars.input.records[0]['@id'] }}",
-                            "severities": list(severities),
-                            "sources": list(sources),
-                            "notify_target": notify_target}},
+                 "config": agent_config, "params": params},
             ],
         }]
     }
@@ -817,16 +838,25 @@ def set_auto_triage(config: dict, params: dict) -> dict:
     notify_target = params.get("notify_target") or ""
     compiled = _compile_auto_triage_playbook(module, agent_config, severities,
                                              sources, enabled, notify_target)
-    if not compiled["ok"]:
+    reseen = _compile_auto_triage_playbook(module, agent_config, severities,
+                                           sources, enabled, notify_target,
+                                           on_update=True)
+    if not compiled["ok"] or not reseen["ok"]:
         return _err("compile_failed", "auto-triage playbook did not compile",
-                    errors=compiled["errors"])
+                    errors=compiled["errors"] or reseen["errors"])
     pushed = push_playbook(config, {"workflow_json": compiled["workflow_json"],
                                     "overwrite": True})
     if not pushed.get("ok"):
         return _err("push_failed", f"auto-triage playbook push failed: "
                     f"{pushed.get('error') or pushed}")
+    pushed_reseen = push_playbook(config, {"workflow_json": reseen["workflow_json"],
+                                           "overwrite": True})
+    if not pushed_reseen.get("ok"):
+        return _err("push_failed", f"auto-triage re-seen playbook push failed: "
+                    f"{pushed_reseen.get('error') or pushed_reseen}")
     seeded = _seed_default_policy(module) if enabled else {"seeded": False}
     return {"ok": True, "module": module, "wf_iri": _wf_iri_from_push(pushed),
+            "reseen_wf_iri": _wf_iri_from_push(pushed_reseen),
             "enabled": enabled, "severities": list(severities),
             "sources": list(sources), "notify_target": notify_target,
             "policy_seeded": seeded.get("seeded", False)}

@@ -365,7 +365,22 @@ def health_check(config: dict, params: dict) -> dict:
     # dispatch's _finalize_tool_output on every tool call -- is visible on-box
     # rather than surfacing as a runtime tool failure.
     out["p4_tool_output_contract"] = _p4_contract_status()
+    # The autonomy policy's threat-intel reader. Without it every lookup reads
+    # "result not readable" and no evidence floor can pass (S2: 0 enforced).
+    out["policy_result_reader"] = _policy_reader_status()
     return out
+
+
+def _policy_reader_status() -> dict:
+    """Whether this worker registered the threat-intel result reader with the
+    framework at import (ops_cards.register_policy_result_reader). Reported, not
+    assumed: doctor gates on it."""
+    try:
+        from .ops_cards import POLICY_READER_REGISTERED
+        registered = bool(POLICY_READER_REGISTERED)
+    except Exception as exc:  # noqa: BLE001 -- a broken import is itself the finding
+        return {"registered": False, "error": str(exc)[:200]}
+    return {"registered": registered}
 
 
 def _p4_contract_status() -> dict:

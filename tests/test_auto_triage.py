@@ -260,6 +260,54 @@ def test_disabling_keeps_the_playbook_but_deactivates_it(emitted):
     assert yaml.safe_load(emitted["yaml"])["playbooks"][0]["is_active"] is False
 
 
+def test_the_update_trigger_hands_auto_triage_the_edited_record_as_a_re_seen_one(emitted):
+    """A source's upsert of an existing alert fires an update, not a create;
+    the update playbook says so, under its own name, so the create one stays
+    untouched."""
+    import yaml
+    from connector_fsr_agentic_assistant import operations as ops
+    assert ops._compile_auto_triage_playbook("alerts", "cfg-1", ["High"], [], True,
+                                             on_update=True)["ok"]
+    pb = yaml.safe_load(emitted["yaml"])["playbooks"][0]
+    trigger, step = pb["steps"]
+    assert trigger["type"] == "start_on_update" and trigger["module"] == "alerts"
+    assert trigger["next"] == step["name"]
+    assert step["params"]["trigger"] == "update"
+    assert pb["name"] == "Agentic Assistant Auto-Triage (re-seen) -- alerts"
+    assert pb["name"] != "Agentic Assistant Auto-Triage -- alerts"
+
+
+def test_enabling_auto_triage_installs_the_re_seen_trigger_beside_the_create_one(monkeypatch, seed):
+    pushed = []
+
+    def _push(config, payload):
+        pushed.append(payload)
+        return {"ok": True, "iri": f"/api/3/workflows/wf-{len(pushed)}"}
+
+    monkeypatch.setattr(ops_autonomy, "push_playbook", _push)
+    out = _set(enabled=True)
+    assert out["ok"] and out["reseen_wf_iri"] == "/api/3/workflows/wf-2"
+    assert len(pushed) == 2, "both triggers are pushed, create then update"
+
+
+def test_an_edit_to_a_record_no_source_feeds_starts_no_triage(box):
+    """Editing an analyst's own alert (no sourceId) wakes the update trigger
+    but must not start a triage."""
+    box.record = dict(ALERT)
+    out = _run(trigger="update")
+    assert out == {"ok": True, "skipped": "not_reseen", "record": ALERT["@id"]}
+    assert box.turns == []
+
+
+def test_a_source_re_seeing_an_alert_triages_it_once(box):
+    box.record = {**ALERT, "sourceId": "1533489"}
+    first = _run(trigger="update")
+    assert first["session_id"] == f"auto:alerts:{ALERT['uuid']}"
+    assert len(box.turns) == 1
+    assert _run(trigger="update")["skipped"] == "already_triaged"
+    assert len(box.turns) == 1
+
+
 def test_the_trigger_playbook_compiles():
     """The real compiler accepts it (step types, trigger shape, Jinja)."""
     pytest.importorskip("fsr_playbooks")
@@ -789,3 +837,48 @@ def test_a_close_that_did_not_read_back_is_not_counted(box, close):
     close["apply"] = False
     _close_alert(box, "u-9", rule="Noisy rule")
     assert ops.list_shadow_decisions({}, {})["tuning"] == []
+
+
+def test_a_build_without_the_threat_intel_reader_hook_says_so(monkeypatch):
+    """fsr_playbooks 0.14.1 has no set_result_reader: the policy then reads
+    every lookup as unreadable. The connector reports that instead of silently
+    running without it."""
+    import sys
+    import types
+    from connector_fsr_agentic_assistant import ops_cards
+    stub = types.ModuleType("fsr_playbooks.mcp_server._citation_validator")
+    monkeypatch.setitem(sys.modules, "fsr_playbooks.mcp_server._citation_validator", stub)
+    assert ops_cards.register_policy_result_reader() is False
+
+
+def test_the_threat_intel_reader_registers_on_a_build_that_has_the_hook():
+    pytest.importorskip("fsr_playbooks")
+    from connector_fsr_agentic_assistant import ops_cards
+    assert ops_cards.register_policy_result_reader() is True
+
+
+def test_the_autonomy_policy_is_read_through_the_connector_transport(monkeypatch):
+    """On the box the platform worker has no dev probes bridge, so the policy key must be read
+    through the connector's own transport. The old client path returned None there, so the Monitor
+    showed an empty policy while the Key Store held one."""
+    import json
+    from connector_fsr_agentic_assistant import ops_common, ops_policy
+    policy = {"version": 1, "enabled": True, "mode": "enforce", "rules": []}
+    asked = []
+
+    def _mr(url, method, body=None, **kw):
+        asked.append((method, url))
+        assert "fsr_autonomy_policy" in url
+        return {"hydra:member": [{"value": json.dumps(policy)}]}
+
+    monkeypatch.setattr(ops_common, "_make_request", lambda: _mr)
+    monkeypatch.setattr(ops_policy, "_AUTONOMY_CACHE", {"at": 0.0, "value": None, "error": None})
+    assert ops_policy._load_autonomy_policy(force=True) == (policy, None)
+    assert asked and asked[0][0] == "GET"
+
+
+def test_no_transport_and_no_client_means_no_policy(monkeypatch):
+    from connector_fsr_agentic_assistant import ops_common, ops_policy
+    monkeypatch.setattr(ops_common, "_make_request", lambda: None)
+    monkeypatch.setattr(ops_policy, "_AUTONOMY_CACHE", {"at": 0.0, "value": None, "error": None})
+    assert ops_policy._load_autonomy_policy(force=True) == (None, None)

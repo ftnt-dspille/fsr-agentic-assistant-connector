@@ -13,7 +13,8 @@ from .pydantic_models import (
 from .wire_enrichment import _ioc_extract
 
 from .ops_common import (
-    _HEALTHY_STATUSES, _HEALTH_FAIL_CODES, _as_frame, _frame_model_for, _reference_db_path,
+    _HEALTHY_STATUSES, _HEALTH_FAIL_CODES, _as_frame, _frame_model_for, _log,
+    _reference_db_path,
 )
 from .ops_entity import (_context_match, _current_record, _display_new_value,
                          _display_value, _module_noun, _record_name)
@@ -700,11 +701,25 @@ def _policy_result_reader(connector: str, op: str, params: dict,
     return None
 
 
-try:  # an older framework has no reader hook; the policy then fails closed
-    from fsr_playbooks.mcp_server._citation_validator import set_result_reader
+def register_policy_result_reader() -> bool:
+    """Hand the autonomy policy its threat-intel reader. False when the
+    fsr_playbooks build this connector runs predates the hook (0.14.1 does not
+    have it): then every lookup reads "result not readable" and the evidence
+    floor can never pass, so nothing is ever enforced. That was silent for the
+    whole S2 soak (0 enforced actions), so the caller logs it."""
+    try:
+        from fsr_playbooks.mcp_server._citation_validator import set_result_reader
+    except ImportError:
+        return False
     set_result_reader(_policy_result_reader)
-except ImportError:
-    pass
+    return True
+
+
+POLICY_READER_REGISTERED = register_policy_result_reader()
+if not POLICY_READER_REGISTERED:
+    _log("autonomy policy: the installed fsr_playbooks has no threat-intel result "
+         "reader, so no lookup can satisfy an evidence floor and no rule can "
+         "enforce. Install a build that includes set_result_reader.", "warning")
 
 
 # Emitted cards that report rather than gate: spliced where they land and never
