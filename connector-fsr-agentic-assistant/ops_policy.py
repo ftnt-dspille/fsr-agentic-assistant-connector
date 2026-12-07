@@ -21,6 +21,33 @@ _AUTONOMY_CACHE_TTL_S = 15.0
 _AUTONOMY_CACHE: dict[str, Any] = {"at": 0.0, "value": None, "error": None}
 
 
+def _keystore_policy_member() -> dict | None:
+    """The fsr_autonomy_policy Key Store row, or None when there is none.
+    Read through the connector's own transport: the platform worker has no
+    dev `probes` bridge, so the old `_live_client()` path returned None on the
+    box and every reader saw "no policy" (the Monitor showed an empty editor
+    while the record held the policy). `_live_client()` stays as the off-box
+    fallback. Raises on a transport error (the caller decides)."""
+    from .ops_common import _make_request
+    mr = _make_request()
+    if mr is not None:
+        r = mr(f"/api/3/keys?key={_AUTONOMY_POLICY_KEY}&$limit=1", "GET") or {}
+        members = r.get("hydra:member") or []
+        return members[0] if members else None
+    from fsr_playbooks.mcp_server import _shared
+    client = _shared._live_client()
+    if client is None:
+        return None
+    base = getattr(client, "base_url", "") or ""
+    r = client.session.get(
+        f"{base}/api/3/keys?key={_AUTONOMY_POLICY_KEY}&$limit=1",
+        verify=getattr(client, "verify_ssl", False), timeout=10)
+    if getattr(r, "status_code", None) != 200:
+        return None
+    members = (r.json() or {}).get("hydra:member") or []
+    return members[0] if members else None
+
+
 def _load_autonomy_policy(force: bool = False) -> tuple[dict | None, str | None]:
     """(policy dict or None, error or None). Fail-open to None: no client, no
     record, or an unreadable store means no policy, i.e. today's behavior.
@@ -32,20 +59,12 @@ def _load_autonomy_policy(force: bool = False) -> tuple[dict | None, str | None]
         return _AUTONOMY_CACHE["value"], _AUTONOMY_CACHE["error"]
     value, error = None, None
     try:
-        from fsr_playbooks.mcp_server import _shared
-        client = _shared._live_client()
-        if client is not None:
-            base = getattr(client, "base_url", "") or ""
-            r = client.session.get(
-                f"{base}/api/3/keys?key={_AUTONOMY_POLICY_KEY}&$limit=1",
-                verify=getattr(client, "verify_ssl", False), timeout=10)
-            if getattr(r, "status_code", None) == 200:
-                members = (r.json() or {}).get("hydra:member") or []
-                if members:
-                    raw = members[0].get("value") or members[0].get("jsonValue")
-                    value = json.loads(raw) if isinstance(raw, str) else raw
-                    if not isinstance(value, dict):
-                        value, error = None, "fsr_autonomy_policy is not a JSON object"
+        member = _keystore_policy_member()
+        if member is not None:
+            raw = member.get("value") or member.get("jsonValue")
+            value = json.loads(raw) if isinstance(raw, str) else raw
+            if not isinstance(value, dict):
+                value, error = None, "fsr_autonomy_policy is not a JSON object"
     except (ValueError, TypeError):
         value, error = None, "fsr_autonomy_policy is not valid JSON"
     except Exception:  # noqa: BLE001 -- transient: keep the last answer briefly
@@ -119,27 +138,32 @@ def write_autonomy_policy(policy: dict) -> str | None:
     an error string or None, and on success forces the next read to miss the
     cache so the display reflects the change at once. Never partially applied:
     the caller validates first, and a failed write leaves the record untouched."""
+    body = {"key": _AUTONOMY_POLICY_KEY, "value": json.dumps(policy)}
     try:
-        from fsr_playbooks.mcp_server import _shared
-        client = _shared._live_client()
-        if client is None:
-            return "no FortiSOAR connection"
-        base = getattr(client, "base_url", "") or ""
-        verify = getattr(client, "verify_ssl", False)
-        body = {"key": _AUTONOMY_POLICY_KEY, "value": json.dumps(policy)}
-        r = client.session.get(
-            f"{base}/api/3/keys?key={_AUTONOMY_POLICY_KEY}&$limit=1",
-            verify=verify, timeout=10)
-        members = ((r.json() or {}).get("hydra:member") or []
-                   if getattr(r, "status_code", None) == 200 else [])
-        if members and members[0].get("@id"):
-            w = client.session.put(f"{base}{members[0]['@id']}", json=body,
-                                   verify=verify, timeout=10)
+        from .ops_common import _make_request
+        mr = _make_request()
+        if mr is not None:
+            member = _keystore_policy_member()
+            if member and member.get("@id"):
+                mr(member["@id"], "PUT", body)
+            else:
+                mr("/api/3/keys", "POST", body)
         else:
-            w = client.session.post(f"{base}/api/3/keys", json=body,
-                                    verify=verify, timeout=10)
-        if getattr(w, "status_code", None) not in (200, 201):
-            return f"the Key Store write returned HTTP {getattr(w, 'status_code', '?')}"
+            from fsr_playbooks.mcp_server import _shared
+            client = _shared._live_client()
+            if client is None:
+                return "no FortiSOAR connection"
+            base = getattr(client, "base_url", "") or ""
+            verify = getattr(client, "verify_ssl", False)
+            member = _keystore_policy_member()
+            if member and member.get("@id"):
+                w = client.session.put(f"{base}{member['@id']}", json=body,
+                                       verify=verify, timeout=10)
+            else:
+                w = client.session.post(f"{base}/api/3/keys", json=body,
+                                        verify=verify, timeout=10)
+            if getattr(w, "status_code", None) not in (200, 201):
+                return f"the Key Store write returned HTTP {getattr(w, 'status_code', '?')}"
     except Exception as e:  # noqa: BLE001
         return f"could not write the policy: {str(e)[:200]}"
     _AUTONOMY_CACHE.update(at=0.0, value=None, error=None)

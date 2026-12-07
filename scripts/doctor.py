@@ -617,6 +617,8 @@ def check_box(env: dict, use_ssh: bool, ssh_host: str,
     out.append(_ingestion_schedules(c))
     out.append(_ingestion_overlap(c))
     out.append(_auto_triage_trigger(c))
+    out.append(_auto_triage_reseen_trigger(c))
+    out.append(_policy_reader_check(healths))
     out.extend(_integrations(c))
     out.extend(_source_reads(c))
     if required_for:
@@ -692,6 +694,42 @@ def _auto_triage_trigger(c) -> Check:
     if not rows[0].get("isActive"):
         return Check("box", "auto-triage trigger", "WARN", "the auto-triage trigger exists but is inactive")
     return Check("box", "auto-triage trigger", "PASS", "an active auto-triage trigger playbook exists")
+
+
+def _auto_triage_reseen_trigger(c) -> Check:
+    """The update-trigger twin of the auto-triage playbook: it is what starts triage for a
+    source's upsert of an existing alert (FortiEDR re-detections never fire the create trigger)."""
+    try:
+        r = c.post("/api/query/workflows?$limit=1", {"logic": "AND", "filters": [
+            {"field": "name", "operator": "like", "value": "%Auto-Triage (re-seen)%"}]})
+        rows = (r if isinstance(r, dict) else r.json()).get("hydra:member") or []
+    except Exception as e:  # noqa: BLE001
+        return Check("box", "auto-triage re-seen trigger", "SKIP", f"{type(e).__name__}: {str(e)[:80]}")
+    if not rows:
+        return Check("box", "auto-triage re-seen trigger", "WARN",
+                     "no re-seen trigger: source re-detections of existing alerts are never triaged",
+                     "set_auto_triage (Monitor settings) reinstalls both triggers")
+    if not rows[0].get("isActive"):
+        return Check("box", "auto-triage re-seen trigger", "WARN", "the re-seen trigger exists but is inactive")
+    return Check("box", "auto-triage re-seen trigger", "PASS", "an active re-seen trigger playbook exists")
+
+
+def _policy_reader_check(healths: list) -> Check:
+    """Every worker must have registered the threat-intel result reader. Without it the autonomy
+    policy reads every lookup as unreadable and no rule can enforce (S2: 0 enforced actions)."""
+    seen = [x.get("policy_result_reader") for x in healths if x.get("policy_result_reader") is not None]
+    if not seen:
+        return Check("box", "policy threat-intel reader", "WARN",
+                     "health does not report the reader: this connector predates the check",
+                     "install a connector build that reports policy_result_reader")
+    missing = [s for s in seen if not s.get("registered")]
+    if missing:
+        return Check("box", "policy threat-intel reader", "FAIL",
+                     f"{len(missing)} of {len(seen)} workers have no threat-intel result reader: "
+                     f"{missing[0].get('error') or 'set_result_reader not in the installed fsr_playbooks'}",
+                     "install a fsr_playbooks build that includes set_result_reader (main, not 0.14.1)")
+    return Check("box", "policy threat-intel reader", "PASS",
+                 f"threat-intel result reader registered on {len(seen)} worker(s)")
 
 
 def _ingestion_schedules(c) -> Check:

@@ -1340,6 +1340,9 @@ class AutoTriageParams(BaseModel):
     # Alert-storm grouping and rate cap: {group, window_minutes, keys,
     # same_name, max_sessions, cap_window_minutes}; omitted keys keep defaults.
     storm: Optional[dict[str, Any]] = None
+    # "update" when the on-update trigger called it: then only records a source
+    # feeds (sourceId set) are triaged. Omitted = the create trigger.
+    trigger: Optional[str] = None
 
 
 class AutoTriageResponse(BaseModel):
