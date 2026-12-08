@@ -36,7 +36,7 @@ from .ops_entity import (
 )
 from .ops_health import _check_health
 from .ops_mcp import _apply_mcp_allowlist
-from .ops_offers import _salvage_build_offer
+from .ops_offers import _salvage_build_offer, _salvage_narrated_cards
 from .ops_personas import ResolvedPersona
 from .ops_playbooks import compile_yaml
 from .ops_policy import _bind_autonomy_policy, _bind_autonomy_subject, _bind_subject_preread
@@ -874,6 +874,11 @@ def chat_turn(config: dict, params: dict) -> dict:
             wire_transcript = _salvaged
             # The card the loop never produced: record which backstop made it.
             _connector_fires.append(getattr(_salvaged, "mechanism", ""))
+        # A card the model wrote as text (raw `emit_card(...)` in the reply) becomes the real card; the call text never shows.
+        _narrated = _salvage_narrated_cards(wire_transcript)
+        if _narrated is not None:
+            wire_transcript = _narrated
+            _connector_fires.append(_narrated.mechanism)
         _gapped = _append_record_source_gaps(wire_transcript, config,
                                              storage=storage,
                                              session_id=session_id)

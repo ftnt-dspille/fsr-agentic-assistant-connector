@@ -12,7 +12,8 @@ from .ops_common import _log
 #: with one of these; `tests/test_salvage_sites_are_recorded.py` closes it.
 SALVAGE_BUILD_OFFER = "connector.salvage_build_offer"
 SALVAGE_ENHANCEMENT_OFFER = "connector.salvage_enhancement_offer"
-SALVAGE_MECHANISMS = frozenset({SALVAGE_BUILD_OFFER, SALVAGE_ENHANCEMENT_OFFER})
+SALVAGE_NARRATED_CARD = "connector.salvage_narrated_card"
+SALVAGE_MECHANISMS = frozenset({SALVAGE_BUILD_OFFER, SALVAGE_ENHANCEMENT_OFFER, SALVAGE_NARRATED_CARD})
 
 
 class _Salvaged(list):
@@ -297,3 +298,102 @@ def _salvage_build_offer(
             card["preceding_tool_use_id"] = w.get("id")
             break
     return _salvaged(SALVAGE_BUILD_OFFER, wire_transcript + [card])
+
+
+# A card the model WROTE instead of calling: `emit_card(card_type="verdict", payload={...})` as reply text. Seen live on a
+# NOC follow-up turn with a small model: the analyst got the raw call, braces and all, above the handover prose.
+_NARRATED_CALL = __import__("re").compile(r"emit_card\s*\(\s*card_type\s*=\s*[\"'](?P<kind>[\w-]+)[\"']\s*,\s*payload\s*=\s*")
+
+
+def _balanced_object(text: str, start: int) -> int:
+    """Index just past the {...} that starts at text[start] (strings respected), or -1."""
+    depth, quote, esc = 0, "", False
+    for i in range(start, len(text)):
+        c = text[i]
+        if quote:
+            esc = (c == "\\") and not esc
+            if c == quote and not esc:
+                quote = ""
+            elif c != "\\":
+                esc = False
+            continue
+        if c in "\"'":
+            quote = c
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return -1
+
+
+def _parse_payload(raw: str) -> dict | None:
+    import ast
+    import json
+    try:
+        v = json.loads(raw)
+    except ValueError:
+        try:
+            v = ast.literal_eval(raw.replace("true", "True").replace("false", "False").replace("null", "None"))
+        except (ValueError, SyntaxError):
+            return None
+    return v if isinstance(v, dict) else None
+
+
+def _narrated_calls(text: str) -> list[tuple[int, int, str, dict | None]]:
+    """(start, end, card_type, payload or None) for each emit_card call written in `text`; end covers the closing paren."""
+    out = []
+    for m in _NARRATED_CALL.finditer(text):
+        b = m.end()
+        if b >= len(text) or text[b] != "{":
+            continue
+        e = _balanced_object(text, b)
+        if e < 0:
+            continue
+        tail = e
+        while tail < len(text) and text[tail] in " \t\r\n":
+            tail += 1
+        if tail < len(text) and text[tail] == ")":
+            tail += 1
+        out.append((m.start(), tail, m.group("kind"), _parse_payload(text[b:e])))
+    return out
+
+
+def _salvage_narrated_cards(wire_transcript: list[dict]) -> list[dict] | None:
+    """Turn an `emit_card(...)` the model wrote as text into the real card, and never show the raw call.
+
+    Each written call is cut from its text frame. When its payload parses and the framework's own `emit_card` accepts it,
+    the card it returns is placed right after that frame, exactly as a called emit_card would have produced it. A call
+    that does not parse or validate is still cut: raw tool syntax is never useful to an analyst, and the prose around it
+    stays. Returns the new transcript, or None when no frame carries a written call."""
+    changed, out = False, []
+    for w in wire_transcript:
+        text = w.get("text") if w.get("type") == "text" else None
+        calls = _narrated_calls(text) if isinstance(text, str) and "emit_card" in text else []
+        if not calls:
+            out.append(w)
+            continue
+        changed = True
+        kept, cards, at = [], [], 0
+        for start, end, kind, payload in calls:
+            kept.append(text[at:start])
+            at = end
+            if payload is None:
+                continue
+            try:
+                from fsr_playbooks.mcp_server.tools_emit import emit_card
+                res = emit_card(card_type=kind, payload=payload)
+            except Exception as exc:  # noqa: BLE001 - a bad written call is dropped, never fatal to the turn
+                _log(f"narrated {kind} card did not validate: {exc}")
+                continue
+            if isinstance(res, dict) and res.get("ok") and isinstance(res.get("card"), dict):
+                cards.append(res["card"])
+        kept.append(text[at:])
+        rest = __import__("re").sub(r"\n{3,}", "\n\n", "".join(kept)).strip()
+        if rest:
+            out.append({**w, "text": rest})
+        out.extend(cards)
+    if not changed:
+        return None
+    return _salvaged(SALVAGE_NARRATED_CARD, out)
