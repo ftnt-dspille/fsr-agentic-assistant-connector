@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.6.50
+
+- Runs on fsr-playbooks 0.14.6 (was 0.14.1): the FortiGate state read (`fgt_state`) the triage already used needs it.
+- Includes 0.6.49 (that tag never published: its release tests ran against the old pin).
+
 ## 0.6.49
 
 - A card the model writes into its reply as text (a raw `emit_card(...)` call) no longer shows to the analyst: the call is cut, and it becomes the real card when it validates. A verdict that cites no evidence from the turn is cut, never invented.
