@@ -1,5 +1,9 @@
 # Release notes
 
+## 0.6.49
+
+- A card the model writes into its reply as text (a raw `emit_card(...)` call) no longer shows to the analyst: the call is cut, and it becomes the real card when it validates. A verdict that cites no evidence from the turn is cut, never invented.
+
 ## 0.6.48
 
 - Version-only bump: the code merged since 0.6.47 is unchanged, so a box that already has 0.6.47 can take it.
