@@ -45,3 +45,4 @@ scripts/infra_patterns.local.json
 # Local framework source for dev pushes (scripts/ship_dev.sh); per checkout.
 .fsr_src
 scratch/
+.venv-ci/
