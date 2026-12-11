@@ -241,6 +241,25 @@ test: ## T0 gate: the WHOLE pytest suite -- outer tests/ AND the connector's own
 	@# A full green run on a clean tree lets pre-push skip re-running the same code.
 	@$(if $(strip $(PYTEST_ARGS)$(SKIP_TOOLING_TESTS)),true,bash scripts/hooks/test_pass_cache.sh mark editable)
 
+# ci.yml's bundled job, run here. A fresh venv from the pinned requirements, the CI pytest tools, and the
+# framework main from GitHub (never a local checkout), then the same pytest command. Slow: fresh install.
+CI_VENV := .venv-ci
+# scripts/changed_tests.sh needs bash 4+ (mapfile, declare -A). ubuntu-latest has it; macOS /bin/bash is 3.2.
+# Put a bash 4+ first on PATH when the default one is older. On Linux this does nothing.
+ifneq ($(shell bash -c '[ "$${BASH_VERSINFO[0]}" -ge 4 ] && echo ok'),ok)
+ifneq ($(wildcard /opt/homebrew/bin/bash),)
+export PATH := /opt/homebrew/bin:$(PATH)
+endif
+endif
+ci: ## ci.yml's bundled-framework test job, in a fresh venv built from the pins
+	@test -x $(CI_VENV)/bin/python || python3 -m venv $(CI_VENV)
+	$(CI_VENV)/bin/python -m pip install -q -r connector-fsr-agentic-assistant/requirements.txt
+	$(CI_VENV)/bin/python -m pip install -q "pytest>=7" "pytest-randomly>=3" "pytest-timeout>=2" "pytest-xdist>=3" "ruff==0.15.20"
+	@fw="$$(mktemp -d)" && git clone -q --depth 1 --branch main https://github.com/ftnt-dspille/fsr-playbook-framework.git "$$fw" && \
+	$(CI_VENV)/bin/python -m pip install -q --no-deps "$$fw/packaging/fsr_playbooks" && \
+	FSRPB_FRAMEWORK_DIR="$$fw" PYTHONPATH="$$fw/tooling" FSRPB_DEV=1 $(CI_VENV)/bin/python -m pytest -q --no-header -n auto --durations=25; \
+	rc=$$?; rm -rf "$$fw"; exit $$rc
+
 mutants: ## T0: revert each named fix in a temp copy and expect its test red (ARGS="--only ID"; box-free, ~2-3 min)
 	@FSRPB_DEV=1 FSR_ALL_WIDGETS="$(FSR_ALL_WIDGETS)" $(PY) scripts/mutation_check.py $(ARGS)
 
