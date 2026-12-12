@@ -36,6 +36,7 @@ def reg(tmp_path):
     p = tmp_path / "instances.toml"
     p.write_text(f"""
 [instances.alpha]
+role = "experimental"
 env_file = "{tmp_path / '.env.alpha'}"
 [instances.alpha.appliance]
 host = "ssh-alpha.example.com"
@@ -44,9 +45,11 @@ port = 11000
 key_path = "/keys/alpha"
 
 [instances.web]
+role = "experimental"
 env_file = "{tmp_path / '.env.web'}"
 
 [instances.inline]
+role = "experimental"
 base_url = "https://inline.example.com"
 [instances.inline.auth]
 type = "credentials"
@@ -58,6 +61,7 @@ user = "labuser"
 port = 22
 insecure_skip_host_key_check = true
 
+# no role: in the registry, not agent-targetable
 [instances.outsider]
 env_file = "{tmp_path / '.env.alpha'}"
 """)
@@ -67,7 +71,7 @@ env_file = "{tmp_path / '.env.alpha'}"
 def _env(reg, **kw):
     e = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"),
          "PYFSR_INSTANCES": str(reg / "instances.toml"), "PYFSR_PY": sys.executable,
-         "FSR_BOX_ALLOW": "alpha web inline ghost", "FSR_BOX_CACHE": str(reg / "cache")}
+         "FSR_BOX_CACHE": str(reg / "cache")}
     if os.environ.get("PYTHONPATH"):
         e["PYTHONPATH"] = os.environ["PYTHONPATH"]
     e.update(kw)
@@ -118,8 +122,8 @@ def test_no_box_has_no_default(reg):
 
 
 @pytest.mark.parametrize("box,msg", [
-    ("outsider", "not an agent-targetable box"),   # in the registry, not on the list
-    ("ghost", "registry has no answer"),          # on the list, not in the registry
+    ("outsider", "has no role"),       # in the registry, no role: not targetable
+    ("ghost", "registry has no answer"),  # not in the registry at all
 ])
 def test_unknown_or_unlisted_box_is_refused(reg, box, msg):
     r = _run(reg, BOX=box)
@@ -221,16 +225,15 @@ def test_no_script_still_reads_the_retired_registry():
 
 
 # ---------------------------------------------------------------- box roles
-# A registry entry may carry role = "stable" | "experimental". Unreleased code
-# (the `push` need token: dev-push, ship-dev, loop, box-only deploy) is refused on a
-# stable box before anything is sent; read-only targets and released installs pass.
+# Targetability IS the registry role: experimental = targetable; stable = read-only
+# targets only (a `push` is refused); unset / missing = refused with a hint.
+# FSR_BOX_ALLOW, when set, is an explicit override list instead.
 
 @pytest.fixture()
 def role_reg(reg):
     p = reg / "instances.toml"
-    p.write_text(p.read_text().replace(
-        '[instances.alpha]\n', '[instances.alpha]\nrole = "stable"\n', 1).replace(
-        '[instances.inline]\n', '[instances.inline]\nrole = "experimental"\n', 1))
+    p.write_text(p.read_text().replace('[instances.alpha]\nrole = "experimental"',
+                                       '[instances.alpha]\nrole = "stable"', 1))
     return reg
 
 
@@ -239,18 +242,103 @@ def _box_cli(reg, *args, **kw):
                           env=_env(reg, **kw), timeout=60)
 
 
-@pytest.mark.parametrize("alias,role", [("alpha", "stable"), ("inline", "experimental"), ("web", "unset")])
+@pytest.mark.parametrize("alias,role", [("alpha", "stable"), ("inline", "experimental"),
+                                        ("web", "experimental"), ("outsider", "unset")])
 def test_role_is_read_from_the_registry(role_reg, alias, role):
     r = _box_cli(role_reg, "--role", alias)
     assert r.returncode == 0 and r.stdout.strip() == role
-    assert f"[role: {role}]" in _run(role_reg, need="env", BOX=alias).stderr
 
 
-def test_unknown_role_value_reads_as_unset(role_reg):
+@pytest.mark.parametrize("alias,need", [("inline", "env,ssh,push"), ("web", "env,push")])
+def test_experimental_box_is_targetable_and_banner_shows_its_role(role_reg, alias, need):
+    r = _run(role_reg, need=need, BOX=alias)
+    assert r.returncode == 0, r.stderr
+    assert "[role: experimental]" in r.stderr
+
+
+def test_list_is_the_experimental_aliases_from_the_registry(role_reg):
+    r = _box_cli(role_reg, "--list")
+    assert r.returncode == 0 and sorted(r.stdout.split()) == ["inline", "web"]
+
+
+def test_list_follows_a_registry_edit_with_no_repo_change(role_reg):
+    p = role_reg / "instances.toml"
+    p.write_text(p.read_text() + """
+[instances.newlab]
+role = "experimental"
+base_url = "https://newlab.example.com"
+[instances.newlab.auth]
+type = "credentials"
+username = "u"
+password = "pw"
+[instances.newlab.appliance]
+host = "ssh-newlab.example.com"
+user = "labuser"
+port = 22
+insecure_skip_host_key_check = true
+""")
+    assert "newlab" in _box_cli(role_reg, "--list").stdout.split()
+    assert _run(role_reg, need="env,ssh,push", BOX="newlab").returncode == 0
+    p.write_text(p.read_text().replace('[instances.newlab]\nrole = "experimental"',
+                                       '[instances.newlab]\nrole = "stable"'))
+    assert "newlab" not in _box_cli(role_reg, "--list").stdout.split()
+    r = _run(role_reg, need="env,ssh,push", BOX="newlab")
+    assert r.returncode == 2 and "STABLE box" in r.stderr
+
+
+def test_unset_box_is_refused_with_the_registry_hint(role_reg):
+    r = _run(role_reg, need="env", BOX="outsider")
+    assert r.returncode == 2, r.stderr
+    assert "has no role" in r.stderr and 'role = "experimental"' in r.stderr
+    assert "[instances.outsider]" in r.stderr and str(role_reg / "instances.toml") in r.stderr
+    assert "BOX=" not in r.stdout   # nothing was resolved
+
+
+def test_unknown_role_value_reads_as_unset_and_is_refused(role_reg):
     p = role_reg / "instances.toml"
     p.write_text(p.read_text().replace('role = "stable"', 'role = "production"'))
     assert _box_cli(role_reg, "--role", "alpha").stdout.strip() == "unset"
-    assert _run(role_reg, need="env,ssh,push", BOX="alpha").returncode == 0   # unset = as before
+    r = _run(role_reg, need="env,ssh,push", BOX="alpha")
+    assert r.returncode == 2 and "has no role" in r.stderr
+
+
+def test_fsr_box_allow_override_is_an_explicit_list(role_reg):
+    # membership wins over roles (tests and emergencies); non-members are refused
+    assert _run(role_reg, need="env", BOX="outsider", FSR_BOX_ALLOW="outsider").returncode == 0
+    r = _run(role_reg, need="env", BOX="inline", FSR_BOX_ALLOW="outsider")
+    assert r.returncode == 2 and "FSR_BOX_ALLOW override" in r.stderr, r.stderr
+    assert _box_cli(role_reg, "--list", FSR_BOX_ALLOW="outsider").stdout.split() == ["outsider"]
+
+
+def test_fsr_box_allow_override_does_not_unlock_a_stable_push(role_reg):
+    r = _run(role_reg, need="env,ssh,push", BOX="alpha", FSR_BOX_ALLOW="alpha")
+    assert r.returncode == 2 and "STABLE box" in r.stderr
+
+
+def test_empty_fsr_box_allow_means_role_driven(role_reg):
+    assert _run(role_reg, need="env", BOX="inline", FSR_BOX_ALLOW="").returncode == 0
+    assert _run(role_reg, need="env", BOX="outsider", FSR_BOX_ALLOW="").returncode == 2
+
+
+def test_numeric_experimental_alias_resolves_and_targets(role_reg):
+    # the path a numeric alias such as 103 takes once its registry role is experimental
+    p = role_reg / "instances.toml"
+    p.write_text(p.read_text() + """
+[instances.103]
+role = "experimental"
+base_url = "https://103.example.com"
+[instances.103.auth]
+type = "credentials"
+username = "u"
+password = "pw"
+[instances.103.appliance]
+host = "ssh-103.example.com"
+user = "labuser"
+port = 22
+insecure_skip_host_key_check = true
+""")
+    assert "103" in _box_cli(role_reg, "--list").stdout.split()
+    assert _run(role_reg, need="env,ssh,push", BOX="103").returncode == 0
 
 
 def test_push_to_a_stable_box_is_refused(role_reg):
@@ -260,7 +348,7 @@ def test_push_to_a_stable_box_is_refused(role_reg):
     assert "BOX=" not in r.stdout   # nothing was resolved
 
 
-def test_push_to_experimental_and_unset_boxes_is_allowed(role_reg):
+def test_push_to_an_experimental_box_is_allowed(role_reg):
     assert _run(role_reg, need="env,ssh,push", BOX="inline").returncode == 0
     assert _run(role_reg, need="env,push", BOX="web").returncode == 0
 

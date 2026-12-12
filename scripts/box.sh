@@ -2,13 +2,27 @@
 # ONE place that decides which box a deploy / dev-push / loop / ship / sweep talks to.
 #
 #   BOX=<alias>   an alias in the pyfsr registry (~/.pyfsr/instances.toml, or
-#                 $PYFSR_INSTANCES) that is also on the agent-targetable list below.
+#                 $PYFSR_INSTANCES) that is agent-targetable by its registry role.
 #
-# There is NO default box. The registry answers everything: the env file the
-# recipes source (`pyfsr instances env <alias> --env-file-path`) and the ssh
-# target (`pyfsr instances env <alias>`: PYFSR_APPLIANCE_*). A box with no
-# [instances.<alias>.appliance] subtable has no ssh profile, so anything that
-# needs ssh refuses it.
+# TARGETABILITY IS THE REGISTRY ROLE. There is no alias list in this repo: adding a
+# lab box is a local edit to the registry, never a repo change. A registry alias is
+# agent-targetable iff its role is
+#   role = "experimental"  targetable for every need (deploy, dev-push, ship, sweep, read)
+#   role = "stable"        reachable for read-only targets (env, `make stable`), but a
+#                          push (the `push` need token) is refused: see ROLES below
+#   role unset or unknown  refused; the message names the alias and the registry file
+#   not in the registry    refused (the registry has no answer)
+# `scripts/box.sh --list` prints the experimental aliases from the registry.
+#
+# FSR_BOX_ALLOW is an optional OVERRIDE and test seam, not a list. Unset or empty (the
+# normal case) targetability is role-driven. Set to a space-separated list it becomes an
+# explicit allowlist: its members are targetable whatever their role (tests and
+# emergencies). The stable-box push refusal below still applies to its members.
+#
+# The registry answers everything: the env file the recipes source (`pyfsr instances
+# env <alias> --env-file-path`) and the ssh target (`pyfsr instances env <alias>`:
+# PYFSR_APPLIANCE_*). A box with no [instances.<alias>.appliance] subtable has no ssh
+# profile, so anything that needs ssh refuses it. There is NO default box.
 #
 # SSH: resolve_box writes an ssh config for the box (Host fsrbox-<alias>) and puts
 # a tiny ssh/scp shim on PATH that reads it (rsync uses the shim too), so no
@@ -24,7 +38,7 @@
 #   scripts/box.sh --need env,ssh [--print]      # CLI: banner / KEY=VALUE lines
 #   scripts/box.sh --make [--need env,ssh?]      # make-parse-time: one line
 #       "<box> <env file> <ssh dest> <shim dir>" when resolvable, nothing (rc 0) when not
-#   scripts/box.sh --list                        # the agent-targetable aliases
+#   scripts/box.sh --list                        # the experimental-role aliases in the registry
 #   scripts/box.sh --main-checkout <dir>         # main checkout of a (worktree) repo
 #   scripts/box.sh --python                      # alias of `scripts/dev_env.sh python` (the one resolver)
 #   scripts/box.sh --role <alias>                # the alias's registry role: stable|experimental|unset
@@ -37,15 +51,14 @@
 # `push` token, and resolve_box refuses it on a stable box before anything is sent.
 # There is no override: the old ALLOW_STABLE_PUSH and FSR_RELEASE_INSTALL bypasses
 # are gone. Read-only targets (no `push` token) still reach a stable box. A missing
-# or unknown role behaves as before (no refusal) and reads `unset`.
-# Test hooks: PYFSR_INSTANCES=<toml> swaps the registry, FSR_BOX_ALLOW the list,
+# or unknown role is refused for every need, with a hint to set one.
+# Test hooks: PYFSR_INSTANCES=<toml> swaps the registry, FSR_BOX_ALLOW the override,
 # PYFSR_PY the interpreter, FSR_BOX_CACHE the ssh-config/shim dir.
 
 _BX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Aliases agents may target. Every other registry alias (customer, cloud or
-# retired boxes) is refused here even though pyfsr can reach it.
-FSR_BOX_ALLOW="${FSR_BOX_ALLOW:-cse 159 ga 81 165 92 103 soar-ga soar-247 soar-183}"
+# Optional explicit allowlist (override / test seam). Empty = targetability by registry role.
+FSR_BOX_ALLOW="${FSR_BOX_ALLOW:-}"
 
 _bx_die() { echo "box: $*" >&2; return 2; }
 
@@ -74,22 +87,68 @@ bx_pyfsr() {
     ( unset $(compgen -e | grep '^FSR_'); "$p" -m pyfsr.cli "$@" )
 }
 
-# The registry role of an alias: stable | experimental | unset (missing or unknown).
-bx_role() {
-    local p reg="${PYFSR_INSTANCES:-$HOME/.pyfsr/instances.toml}" r
+_bx_reg() { echo "${PYFSR_INSTANCES:-$HOME/.pyfsr/instances.toml}"; }
+
+# The registry state of an alias: stable | experimental | unset (in the registry, no valid
+# role) | missing (not in the registry at all).
+bx_registry_state() {
+    local p r
     p="$(_bx_py)" || { echo unset; return 0; }
-    r="$("$p" -I - "$reg" "$1" 2>/dev/null <<'PYEOF'
+    r="$("$p" -I - "$(_bx_reg)" "$1" 2>/dev/null <<'PYEOF'
 import sys, tomllib
 try:
     with open(sys.argv[1], "rb") as f:
-        v = tomllib.load(f).get("instances", {}).get(sys.argv[2], {}).get("role", "")
+        inst = tomllib.load(f).get("instances", {})
 except Exception:
-    v = ""
-v = str(v).strip().lower()
-print(v if v in ("stable", "experimental") else "unset")
+    inst = {}
+if sys.argv[2] not in inst:
+    print("missing")
+else:
+    cfg = inst[sys.argv[2]]
+    v = str(cfg.get("role", "") if isinstance(cfg, dict) else "").strip().lower()
+    print(v if v in ("stable", "experimental") else "unset")
 PYEOF
 )"
     echo "${r:-unset}"
+}
+
+# The registry role of an alias: stable | experimental | unset (missing or unknown).
+bx_role() {
+    local s; s="$(bx_registry_state "$1")"
+    [ "$s" = missing ] && s=unset
+    echo "$s"
+}
+
+# bx_list_aliases <role>...: the registry aliases carrying one of the roles, in file order.
+bx_list_aliases() {
+    local p; p="$(_bx_py)" || return 2
+    "$p" -I - "$(_bx_reg)" "$@" 2>/dev/null <<'PYEOF'
+import sys, tomllib
+want = set(sys.argv[2:])
+try:
+    with open(sys.argv[1], "rb") as f:
+        inst = tomllib.load(f).get("instances", {})
+except Exception:
+    inst = {}
+for alias, cfg in inst.items():
+    role = str(cfg.get("role", "") if isinstance(cfg, dict) else "").strip().lower()
+    if role in want:
+        print(alias)
+PYEOF
+}
+
+# bx_targetable: the agent-targetable aliases, space-separated (the override list when set).
+bx_targetable() {
+    if [ -n "$FSR_BOX_ALLOW" ]; then echo "$FSR_BOX_ALLOW"; return 0; fi
+    bx_list_aliases experimental | tr '\n' ' ' | sed 's/ *$//'
+    echo
+}
+
+# What a "pass BOX=<alias>" error lists as the choices.
+_bx_targets() {
+    local t; t="$(bx_targetable | sed 's/ *$//')"
+    [ -n "$t" ] && { echo "$t"; return 0; }
+    echo "none yet: set role = \"experimental\" under [instances.<alias>] in $(_bx_reg)"
 }
 
 # Refuse any ssh push at a stable box. Called by resolve_box on `push`. The stable
@@ -102,12 +161,20 @@ _bx_check_push_role() {
     return 2
 }
 
-_bx_allowed() { case " $FSR_BOX_ALLOW " in *" $1 "*) return 0 ;; esac; return 1; }
+# Targetability (see the header): the override list when FSR_BOX_ALLOW is set, else the
+# registry role (experimental, or stable for read-only targets; a stable push is refused
+# by _bx_check_push_role). unset / missing refuse.
+_bx_allowed() {
+    if [ -n "$FSR_BOX_ALLOW" ]; then case " $FSR_BOX_ALLOW " in *" $1 "*) return 0 ;; esac; return 1; fi
+    case "$(bx_role "$1")" in experimental|stable) return 0 ;; esac
+    return 1
+}
 
 # Deprecated env-file knob -> alias whose registry env file has that basename.
 _bx_alias_for_env_file() {
-    local want a f; want="$(basename "$1")"
-    for a in $FSR_BOX_ALLOW; do
+    local want a f cands; want="$(basename "$1")"
+    if [ -n "$FSR_BOX_ALLOW" ]; then cands="$FSR_BOX_ALLOW"; else cands="$(bx_list_aliases experimental stable)"; fi
+    for a in $cands; do
         f="$(bx_pyfsr instances env "$a" --field PYFSR_ENV_FILE 2>/dev/null)" || continue
         [ -n "$f" ] && [ "$(basename "$f")" = "$want" ] && { echo "$a"; return 0; }
     done
@@ -122,9 +189,9 @@ resolve_box() {
     for knob in ENV FSR_ENV SHIP_ENV SWEEP_ENV MATRIX_ENV LIVE_ENV SSH_HOST; do
         val="${!knob:-}"; [ -n "$val" ] || continue
         if [ -n "${CLAUDECODE:-}" ]; then
-            _bx_die "$knob= is retired; pass BOX=<alias> (one of: $FSR_BOX_ALLOW). There is no default box."; return 2; fi
+            _bx_die "$knob= is retired; pass BOX=<alias> (agent-targetable: $(_bx_targets)). There is no default box."; return 2; fi
         if [ "$knob" = SSH_HOST ]; then
-            [ -n "$box$dep" ] || { _bx_die "SSH_HOST= is retired and cannot pick a box on its own; pass BOX=<alias> (one of: $FSR_BOX_ALLOW)."; return 2; }
+            [ -n "$box$dep" ] || { _bx_die "SSH_HOST= is retired and cannot pick a box on its own; pass BOX=<alias> (agent-targetable: $(_bx_targets))."; return 2; }
             echo "box: WARNING SSH_HOST=$val is retired and ignored; the ssh target comes from the registry for the box." >&2
             continue
         fi
@@ -133,19 +200,28 @@ resolve_box() {
         dep="$knob"; depval="$val"
     done
     if [ -n "$dep" ]; then
-        a="$(_bx_alias_for_env_file "$depval")" || { _bx_die "$dep=$depval is retired and names no registered box; pass BOX=<alias> (one of: $FSR_BOX_ALLOW)."; return 2; }
+        a="$(_bx_alias_for_env_file "$depval")" || { _bx_die "$dep=$depval is retired and names no registered box; pass BOX=<alias> (agent-targetable: $(_bx_targets))."; return 2; }
         if [ -n "$box" ] && [ "$box" != "$a" ]; then
             _bx_die "BOX=$box but $dep=$depval is box '$a'; pass BOX=<alias> alone."; return 2; fi
         echo "box: WARNING $dep= is retired (removed next release); mapped $depval -> BOX=$a. Pass BOX=$a." >&2
         box="$a"
     fi
-    [ -n "$box" ] || { _bx_die "no target box. Pass BOX=<alias> (one of: $FSR_BOX_ALLOW). There is no default box."; return 2; }
+    [ -n "$box" ] || { _bx_die "no target box. Pass BOX=<alias> (agent-targetable: $(_bx_targets)). There is no default box."; return 2; }
     _bx_resolve_alias "$box" "$need"
 }
 # _bx_resolve_alias <alias> <need>: the checks and setup after the box is named. Sets BOX, BOX_ENV, BOX_SSH, BOX_ROLE.
 _bx_resolve_alias() {
     local box="$1" need="$2"
-    _bx_allowed "$box" || { _bx_die "BOX=$box is not an agent-targetable box (allowed: $FSR_BOX_ALLOW; scripts/box.sh FSR_BOX_ALLOW)."; return 2; }
+    if ! _bx_allowed "$box"; then
+        if [ -n "$FSR_BOX_ALLOW" ]; then
+            _bx_die "BOX=$box is not on the FSR_BOX_ALLOW override ($FSR_BOX_ALLOW). Unset FSR_BOX_ALLOW to target boxes by registry role."; return 2
+        fi
+        case "$(bx_registry_state "$box")" in
+            missing) _bx_die "BOX=$box: the pyfsr registry has no answer (no [instances.$box] in $(_bx_reg))."; return 2 ;;
+            unset) _bx_die "BOX=$box is in the pyfsr registry but has no role, so agents cannot target it. Set role = \"experimental\" under [instances.$box] in $(_bx_reg) to allow agent deploys."; return 2 ;;
+        esac
+        _bx_die "BOX=$box is not agent-targetable."; return 2
+    fi
 
     local kv
     kv="$(bx_pyfsr instances env "$box" --format env 2>&1)" || { _bx_die "BOX=$box: the pyfsr registry has no answer: $(echo "$kv" | tail -1)"; return 2; }
@@ -224,7 +300,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
             --need) need="$2"; shift 2 ;;
             --print) mode=print; shift ;;
             --make) mode=make; shift ;;
-            --list) echo "$FSR_BOX_ALLOW"; exit 0 ;;
+            --list) bx_targetable; exit 0 ;;
             --role) bx_role "${2:?usage: box.sh --role <alias>}"; exit 0 ;;
             --python) _bx_py; exit $? ;;
             --main-checkout) bx_main_checkout "${2:-.}"; exit 0 ;;
