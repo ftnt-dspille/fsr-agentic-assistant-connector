@@ -59,7 +59,23 @@ def test_a_pre_push_hook_ships_with_the_repo():
 
     installer = ROOT / "scripts" / "install_hooks.sh"
     assert installer.is_file(), "hooks are not installable (`make hooks`)."
-    assert "core.hooksPath" in installer.read_text()
+    body = installer.read_text()
+    # The installer copies the hooks into the clone's own hooks dir (the common
+    # git dir). Writing core.hooksPath -- the old recipe -- replaces the
+    # machine's global hook dir entirely and silently bypasses its guard hooks.
+    # The setting is only ever read there (to refuse the global dir) and unset
+    # (the stale value the old installer left on existing clones).
+    assert "--git-common-dir" in body, (
+        "the installer no longer targets the clone's own hooks dir "
+        "(git rev-parse --git-common-dir).")
+    writes = [ln.strip() for ln in body.splitlines()
+              if re.search(r"\bgit config\b", ln) and "core.hooksPath" in ln
+              and "--get" not in ln and "--unset" not in ln
+              and not ln.lstrip().startswith("#")]
+    assert not writes, (
+        f"the installer writes core.hooksPath ({writes}): a repo-level "
+        "hooksPath replaces the machine's global hook dir and bypasses its "
+        "guard hooks. Copy the hooks into the common git dir instead.")
 
 
 def test_an_ungated_ship_must_state_a_reason():

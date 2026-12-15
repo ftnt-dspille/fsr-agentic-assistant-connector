@@ -315,6 +315,7 @@ SHELL_HEAVY_MODULES = frozenset({
     "tests/test_dev_env_resolver.py",
     "tests/test_ship_secrets.py",
     "tests/test_framework_dir.py",
+    "tests/test_install_hooks.py",
 })
 
 

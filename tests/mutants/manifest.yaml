@@ -617,3 +617,24 @@ mutants:
               pass
     tests:
       - tests/test_live_autonomy_close_precheck.py::test_close_run_warns_when_floor_unreachable
+
+  - id: install_hooks_refuses_global_hookspath
+    fix: "make hooks refuses when its target hooks dir IS the global core.hooksPath, instead of writing it anyway"
+    file: scripts/install_hooks.sh
+    old: |2
+          echo ">> hooks: refusing: $d is the global core.hooksPath ($g); this target never writes there" >&2
+          exit 1
+    new: |2
+          echo ">> hooks: WARNING: $d is the global core.hooksPath ($g) -- writing anyway" >&2
+    tests:
+      - tests/test_install_hooks.py::test_refuses_when_the_target_is_the_global_hooks_path
+
+  - id: install_hooks_never_sets_hookspath
+    fix: "make hooks clears the stale local core.hooksPath it used to set, so existing clones flip to the copied hooks"
+    file: scripts/install_hooks.sh
+    old: |2
+              git config --local --unset core.hooksPath
+    new: |2
+              git config --local core.hooksPath scripts/hooks
+    tests:
+      - tests/test_install_hooks.py::test_the_stale_hookspath_the_old_installer_set_is_cleared
