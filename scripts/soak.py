@@ -39,9 +39,13 @@ from typing import Any, Callable, Optional
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import box_patience as BP  # noqa: E402
 import daily_counts as dc  # noqa: E402
 
 SHARES = {"siem": 0.45, "edr": 0.12, "snow": 0.43}
+# A planted needle should come back as one of these dispositions; noise as the others.
+NEEDLE_VERDICTS = frozenset({"true_positive", "suspicious"})
+NOISE_VERDICTS = frozenset({"benign", "false_positive"})
 NOISE_SHARE = 0.35
 MAX_ATTEMPTS = 3
 MAX_PER_TICK = 6
@@ -315,6 +319,47 @@ def misses(events: list[dict], located: dict[str, dict]) -> list[dict]:
     return [e for e in events if e["status"] == "planted" and not located.get(e["id"], {}).get("case")]
 
 
+def verdict_of(op: Callable[[str, dict], dict], uid: str) -> Optional[str]:
+    """The disposition of the auto-triage verdict card on alert `uid`, or None when the
+    session stored no verdict card (no turn, or a turn that ended without one)."""
+    from fsr_playbooks.harness.frames import frames_of
+    h = op("chat_history", {"session_id": f"auto:alerts:{uid}"})
+    cards = [f for t in h.get("turns") or [] for f in frames_of(t, "verdict_card")]
+    return (cards[-1].get("disposition") or None) if cards else None
+
+
+def score_verdicts(events: list[dict], located: dict[str, dict],
+                   verdict_for: Callable[[str], Optional[str]]) -> dict:
+    """Each triaged planted case scored against its planted role, per source leg. A needle
+    should come back true_positive or suspicious; noise should come back benign or
+    false_positive. A case with no stored verdict is `no_verdict`, not a guess. An EDR event
+    is read from a hunt summary, which carries no verdict card, so it is `not_scored`."""
+    out: dict[str, dict] = {}
+    for e in events:
+        if e["status"] != "planted":
+            continue
+        leg = out.setdefault(e["source"], {"planted": 0, "scored": 0, "correct": 0, "wrong": 0,
+                                           "no_verdict": 0, "not_scored": 0, "wrong_cases": []})
+        leg["planted"] += 1
+        loc = located.get(e["id"], {})
+        if not loc.get("case") or loc.get("via") != "alert" or not loc.get("triaged"):
+            leg["not_scored"] += 1
+            continue
+        leg["scored"] += 1
+        disp = verdict_for(loc["case"])
+        expected = NEEDLE_VERDICTS if e.get("role") == "needle" else NOISE_VERDICTS
+        if disp is None:
+            leg["no_verdict"] += 1
+        elif disp in expected:
+            leg["correct"] += 1
+        else:
+            leg["wrong"] += 1
+            leg["wrong_cases"].append({"id": e["id"], "role": e.get("role"), "verdict": disp, "case": loc["case"]})
+    for leg in out.values():
+        leg["accuracy"] = round(leg["correct"] / leg["scored"], 3) if leg["scored"] else None
+    return out
+
+
 # -------------------------------------------------------------------- report --
 def window_counts(op: Callable[[str, dict], dict], start: float, end: float, step: float = 3600.0) -> list[dict]:
     """One shift_summary row per `step` window, same columns as daily-counts."""
@@ -371,13 +416,40 @@ def render_table(rows: list[dict]) -> str:
 # ----------------------------------------------------------------------- CLI --
 def _client(env: str):
     from pyfsr import FortiSOAR
-    return FortiSOAR.from_env_file(env)
+    # One per-call timeout for every box call (box_policy.json): a call that runs past it is
+    # retried under the policy deadline, not failed outright.
+    return FortiSOAR.from_env_file(env, timeout=BP.CALL_TIMEOUT_S)
+
+
+@contextlib.contextmanager
+def _timeout_for(client: Any, seconds: float):
+    """Set the client's per-request timeout for one call, then restore it."""
+    prev = getattr(client, "timeout", None)
+    client.timeout = seconds
+    try:
+        yield
+    finally:
+        client.timeout = prev
+
+
+def _patient(op: Callable[[str, dict], dict], slow: list[str], sleep: Callable[[float], None] = time.sleep) -> Callable[[str, dict], dict]:
+    """`op` under the shared box patience policy: a transient failure (timeout, gateway
+    502/503/504) is retried with backoff until the policy deadline. A call that needed retries
+    is recorded in `slow` (reported as a WARN, not a failure)."""
+    def patient(name: str, params: dict) -> dict:
+        p = BP.retry_until(lambda: op(name, params), what=f"soak report: {name}", sleep=sleep)
+        if p.slow:
+            slow.append(f"{name}: {p.warn_detail()}")
+        return p.value
+    return patient
 
 
 def _op(client: Any, config: Optional[str] = None):
     from session_analyze import CONNECTOR  # noqa: F401
     def op(name: str, params: dict) -> dict:
-        res = client.connectors.execute(CONNECTOR, name, config=config, params=params)
+        # The operation's own budget (box_policy.json call_timeout_overrides), else the policy default.
+        with _timeout_for(client, BP.timeout_for(name)):
+            res = client.connectors.execute(CONNECTOR, name, config=config, params=params)
         return res.data if isinstance(res.data, dict) else {}
     return op
 
@@ -461,17 +533,26 @@ def cmd_preflight(a) -> int:
 def cmd_report(a) -> int:
     state = load(a.state)
     c = _client(state["watch_env"])
-    op = _op(c)
+    slow: list[str] = []
+    op = _patient(_op(c), slow)
     now = time.time()
     start = state["started"]
     end = min(now, start + state["hours"] * 3600 + 3600)
     hunts = op("list_hunts", {}).get("hunts", [])
-    hunt_text = " ".join(r.get("summary", "") for h in hunts for r in h.get("runs", []))
+    hunt_text = " ".join(r.get("summary") or "" for h in hunts for r in h.get("runs", []))
     audit_res = op("export_audit", {"hours": (end - start) / 3600.0 + 1, "until": end, "format": "json"})
     audit = json.loads(audit_res.get("json") or "{}")
     autos = {s["session_id"] for s in audit.get("sessions", [])}
-    located = {e["id"]: locate(e, lambda t: find_alerts(c, t), hunt_text, autos)
+    located = {e["id"]: locate(e, lambda t: BP.retry_until(lambda: find_alerts(c, t), what="soak report: alerts").value,
+                               hunt_text, autos)
                for e in state["events"] if e["status"] == "planted"}
+    verdict_memo: dict[str, Optional[str]] = {}
+
+    def verdict_for(uid: str) -> Optional[str]:
+        if uid not in verdict_memo:
+            verdict_memo[uid] = verdict_of(op, uid)
+        return verdict_memo[uid]
+    verdicts = score_verdicts(state["events"], located, verdict_for)
     hourly = window_counts(op, start, end)
     daily = dc.daily_counts(op, start, end)
     fails = failed_triage(audit, start)
@@ -481,7 +562,8 @@ def cmd_report(a) -> int:
     outdir = Path(a.state).with_suffix("")
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "audit.json").write_text(json.dumps(audit, indent=1))
-    result = {"summary": summary, "hourly": hourly, "daily": daily, "failed_triage": fails,
+    result = {"summary": summary, "verdicts": verdicts, "slow_calls": slow,
+              "hourly": hourly, "daily": daily, "failed_triage": fails,
               "misses": [{k: m.get(k) for k in ("id", "source", "scenario", "label", "role", "token", "error")} for m in miss],
               "plant_failures": [{k: e.get(k) for k in ("id", "source", "error")} for e in state["events"] if e["status"] == "failed"],
               "ingestion_gaps": gaps, "audit_file": str(outdir / "audit.json")}
@@ -492,6 +574,21 @@ def cmd_report(a) -> int:
         for k, b in sorted(summary.items()):
             print(f"{k:5} planned {b['planned']:3} planted {b['planted']:3} failed {b['failed']:2} "
                   f"pending {b['pending']:3} case {b['case']:3} triaged {b['triaged']:3} missed {b['missed']:3}")
+        print("\n== verdict accuracy (needle: true_positive|suspicious, noise: benign|false_positive) ==")
+        for k, v in sorted(verdicts.items()):
+            if not v["scored"]:
+                print(f"{k:5} not scored ({v['not_scored']} planted without an alert case, e.g. EDR via hunt)")
+                continue
+            acc = f"{v['accuracy'] * 100:.1f}%"
+            print(f"{k:5} scored {v['scored']:3} correct {v['correct']:3} wrong {v['wrong']:3} "
+                  f"no verdict {v['no_verdict']:3} accuracy {acc}")
+        for k, v in sorted(verdicts.items()):
+            for w in v["wrong_cases"][:20]:
+                print(f"  wrong {k} {w['id']} role={w['role']} verdict={w['verdict']} case={w['case']}")
+        if slow:
+            print(f"\n== slow but healthy box calls == {len(slow)}")
+            for s_ in slow[:20]:
+                print(f"  WARN {s_}")
         print("\n== per hour ==\n" + render_table(hourly))
         print("\n== per day ==\n" + render_table(daily))
         print(f"\n== audit export == {outdir / 'audit.json'} ({audit_res.get('counts')})")

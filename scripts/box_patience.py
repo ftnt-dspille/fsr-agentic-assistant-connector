@@ -31,6 +31,8 @@ BACKOFF_START_S: float = float(POLICY["backoff_start_s"])
 BACKOFF_MAX_S: float = float(POLICY["backoff_max_s"])
 SLOW_WARN_S: float = float(POLICY["slow_warn_s"])
 GATEWAY_STATUSES: frozenset[int] = frozenset(int(s) for s in POLICY["gateway_statuses"])
+CALL_TIMEOUT_OVERRIDES: dict[str, float] = {k: float(v) for k, v in
+                                 (POLICY.get("call_timeout_overrides") or {}).items()}
 
 _TIMEOUT_WORDS = ("timeout", "timed out", "readtimeout")
 
@@ -58,6 +60,12 @@ class Patient:
     def warn_detail(self) -> str:
         return (f"slow but healthy: answered after {self.attempts} attempt(s) in {self.elapsed:.0f}s "
                 f"(a box call that needs retries is a WARN, not a failure)")
+
+
+def timeout_for(operation: str) -> float:
+    """The per-call timeout for one named operation: its override in box_policy.json, or the
+    policy default. A long-by-design call (an audit export) names its own budget there."""
+    return CALL_TIMEOUT_OVERRIDES.get(operation, CALL_TIMEOUT_S)
 
 
 def transient_exception(e: BaseException) -> str | None:
