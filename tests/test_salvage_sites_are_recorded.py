@@ -30,6 +30,7 @@ SRC = Path(O.__file__)
 SALVAGES = {
     "_salvage_build_offer": O.SALVAGE_BUILD_OFFER,
     "_salvage_enhancement_offer": O.SALVAGE_ENHANCEMENT_OFFER,
+    "_salvage_narrated_cards": O.SALVAGE_NARRATED_CARD,
 }
 
 _YAML = (
@@ -89,7 +90,8 @@ def test_every_non_none_return_is_tagged(name):
                    or (v.func.id == "_salvaged" and v.args
                        and isinstance(v.args[0], ast.Name)
                        and v.args[0].id in {"SALVAGE_BUILD_OFFER",
-                                            "SALVAGE_ENHANCEMENT_OFFER"})))
+                                            "SALVAGE_ENHANCEMENT_OFFER",
+                                            "SALVAGE_NARRATED_CARD"})))
         if not ok:
             bad.append(n.lineno)
     assert not bad, (f"{name} returns an untagged transcript at line(s) {bad}: "
